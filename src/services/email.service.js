@@ -1,19 +1,39 @@
 import nodemailer from 'nodemailer';
 
+const getSmtpPassword = () => process.env.SMTP_PASSWORD || process.env.SMTP_KEY || process.env.SMTP_KET;
+
+const getSmtpHost = () => {
+  if (process.env.SMTP_HOST) return process.env.SMTP_HOST;
+  if (String(process.env.SMTP_USER || '').toLowerCase().endsWith('@smtp-brevo.com')) {
+    return 'smtp-relay.brevo.com';
+  }
+  return '';
+};
+
 const isConfigured = () => Boolean(
-  process.env.SMTP_HOST
+  getSmtpHost()
   && process.env.SMTP_USER
-  && process.env.SMTP_PASSWORD
+  && getSmtpPassword()
   && process.env.MAIL_FROM
   && process.env.APP_URL,
 );
 
 const assertEmailConfigured = () => {
   if (!isConfigured()) {
-    const error = new Error('Email is not configured. Set SMTP_HOST, SMTP_USER, SMTP_PASSWORD, MAIL_FROM, and APP_URL.');
+    const error = new Error('Email is not configured. Set SMTP_HOST, SMTP_USER, SMTP_PASSWORD (or SMTP_KEY), MAIL_FROM, and APP_URL.');
     error.statusCode = 503;
     throw error;
   }
+};
+
+const createTransporter = () => {
+  const port = Number(process.env.SMTP_PORT || 587);
+  return nodemailer.createTransport({
+    host: getSmtpHost(),
+    port,
+    secure: process.env.SMTP_SECURE === 'true' || port === 465,
+    auth: { user: process.env.SMTP_USER, pass: getSmtpPassword() },
+  });
 };
 
 const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (character) => ({
@@ -22,13 +42,7 @@ const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (character) => (
 
 const sendAccountCredentialsEmail = async ({ to, name, password, subject = 'Your account details', message = 'Your account has been created. Use these details to sign in:' }) => {
   assertEmailConfigured();
-  const port = Number(process.env.SMTP_PORT || 587);
-  const transporter = nodemailer.createTransport({
-    host: process.env.SMTP_HOST,
-    port,
-    secure: process.env.SMTP_SECURE === 'true' || port === 465,
-    auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASSWORD },
-  });
+  const transporter = createTransporter();
   const loginUrl = process.env.APP_URL;
   const safeName = escapeHtml(name);
   const safeUrl = escapeHtml(loginUrl);
@@ -43,13 +57,7 @@ const sendAccountCredentialsEmail = async ({ to, name, password, subject = 'Your
 
 const sendPasswordResetOtpEmail = async ({ to, name, otp }) => {
   assertEmailConfigured();
-  const port = Number(process.env.SMTP_PORT || 587);
-  const transporter = nodemailer.createTransport({
-    host: process.env.SMTP_HOST,
-    port,
-    secure: process.env.SMTP_SECURE === 'true' || port === 465,
-    auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASSWORD },
-  });
+  const transporter = createTransporter();
   const safeName = escapeHtml(name);
   await transporter.sendMail({
     from: process.env.MAIL_FROM,

@@ -34,7 +34,7 @@ const getCookie = (req, name) => {
   const cookie = (req.headers.cookie || '').split(';').map((part) => part.trim()).find((part) => part.startsWith(`${name}=`));
   return cookie ? cookie.slice(name.length + 1) : '';
 };
-const publicUser = (user) => ({ id: user._id, name: user.name, email: user.email, phone: user.phone, role: user.role, depotIds: user.depotIds, active: user.active });
+const publicUser = (user) => ({ id: user._id, name: user.name, email: user.email, phone: user.phone, role: user.role, depotIds: user.depotIds, active: user.active, createdAt: user.createdAt, updatedAt: user.updatedAt });
 
 const bootstrap = async (req, res) => {
   const setupKey = process.env.SUPER_ADMIN_SETUP_KEY;

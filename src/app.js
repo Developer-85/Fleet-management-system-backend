@@ -38,7 +38,7 @@ app.get('/', (req, res) => {
     message: 'Backend API is running successfully!',
     status: 'OK',
     website: 'https://fleet.electrie.in',
-    documentation: 'https://fleet-api.electrie.in/docs',
+    documentation: 'https://fleet-api.electrie.in/api-docs',
   });
 });
 

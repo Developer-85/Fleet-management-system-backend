@@ -2,12 +2,17 @@
   "info": {
     "_postman_id": "7f4306ac-b8e1-4cf0-a670-8a9a54ca0e21",
     "name": "Fleet Management API",
-    "description": "API testing collection for health, authentication, permissions, and admin account management. Set setupKey only for first-time bootstrap. Login and bootstrap store the authentication cookie automatically in Postman.",
+    "description": "API testing collection for health, authentication, permissions, admin accounts, and vehicle management. Set setupKey only for first-time bootstrap. Login and bootstrap store the authentication cookie automatically in Postman.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
     {
       "key": "baseUrl",
+      "value": "http://localhost:5000",
+      "type": "string"
+    },
+    {
+      "key": "localBaseUrl",
       "value": "http://localhost:5000",
       "type": "string"
     },
@@ -18,6 +23,21 @@
     },
     {
       "key": "userId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "vehicle",
+      "value": "200eb06f-01e0-438d-a805-9eeafc4c4bbe",
+      "type": "string"
+    },
+    {
+      "key": "geofenceId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "alertId",
       "value": "",
       "type": "string"
     }
@@ -33,6 +53,139 @@
             "header": [],
             "url": "{{baseUrl}}/api/health",
             "description": "Returns server and MongoDB status."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Dashboard",
+      "description": "Fleet dashboard summary including live fleet state, battery distribution, scoped alerts, BatteryFlow trip aggregates, and Daily Operations & ESG Impact metrics. Requires dashboard:read.",
+      "item": [
+        {
+          "name": "Get dashboard summary (default today)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{localBaseUrl}}/api/dashboard/summary",
+            "description": "Returns fleet status counts, battery averages and buckets, open/critical/unread alert counts, trip counts by hour plus distance and energy totals, and dailyOperationsEsg estimates (distance, energy, CO2, diesel, cost, and trees equivalent). Defaults to today in Asia/Kolkata. Trip data is limited to a seven-day range. Requires authentication and dashboard:read."
+          }
+        },
+        {
+          "name": "Get dashboard summary (custom range)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{localBaseUrl}}/api/dashboard/summary?from=2026-12-01&to=2026-12-05",
+              "host": ["{{localBaseUrl}}"],
+              "path": ["api", "dashboard", "summary"],
+              "query": [
+                {"key": "from", "value": "2026-12-01", "description": "Inclusive start date or ISO timestamp. Date-only values use Asia/Kolkata."},
+                {"key": "to", "value": "2026-12-05", "description": "Inclusive end date or ISO timestamp. Date-only values use Asia/Kolkata."}
+              ]
+            },
+            "description": "Same dashboard summary for a selected date range. The range cannot exceed seven days."
+          }
+        },
+        {
+          "name": "Get live vehicle status split",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{localBaseUrl}}/api/dashboard/live-status",
+            "description": "Returns moving, charging, idle, and offline counts from current BatteryFlow telemetry, scoped to the authenticated user's depots. Requires dashboard:read."
+          }
+        },
+        {
+          "name": "Get hourly trips (last 7 days)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{localBaseUrl}}/api/dashboard/hourly-trips?period=7d",
+            "description": "Returns hourly trip counts for each of the last seven days, using Asia/Kolkata time. Requires authentication and dashboard:read."
+          }
+        },
+        {
+          "name": "Get hourly trips (last 30 days, by week)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{localBaseUrl}}/api/dashboard/hourly-trips?period=30d",
+            "description": "Returns hourly trip counts grouped into consecutive weekly buckets covering the last 30 days. Requires authentication and dashboard:read."
+          }
+        }
+      ]
+    },
+    {
+      "name": "ESG",
+      "description": "Environmental impact report aggregated from BatteryFlow daily vehicle summaries (maximum 90 days per upstream request). Requires authentication and esg:read.",
+      "item": [
+        {
+          "name": "Get ESG report (last 3 months)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{localBaseUrl}}/api/esg/report?period=3m&depot=all",
+            "description": "Returns fleet distance, energy, estimated CO2 avoided, diesel saved, cost savings, tree equivalent, trend buckets, and data-quality counts for the last three months (90 days). Backend calls BatteryFlow daily summaries in windows up to 90 days. Requires esg:read."
+          }
+        },
+        {
+          "name": "Get ESG report (last 7 days)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{localBaseUrl}}/api/esg/report?period=7d&depot=all",
+              "host": ["{{localBaseUrl}}"],
+              "path": ["api", "esg", "report"],
+              "query": [
+                {"key": "period", "value": "7d", "description": "Supported periods: 7d, 30d, 3m."},
+                {"key": "depot", "value": "all", "description": "Use all or a depot identifier/name (pune, okhla, blr aliases are supported)."}
+              ]
+            },
+            "description": "Returns daily trends for the last seven days. Change depot to filter the fleet."
+          }
+        },
+        {
+          "name": "Get ESG report (last 30 days)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{localBaseUrl}}/api/esg/report?period=30d&depot=all",
+            "description": "Returns weekly trends for the last 30 days. Change depot to filter the fleet."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Reports",
+      "description": "Trip rows for fleet reports. Requires authentication plus vehicles:read and telemetry:read. Date-only bounds use Asia/Kolkata; maximum range is seven days.",
+      "item": [
+        {
+          "name": "Get trip report (default last seven days)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{localBaseUrl}}/api/reports/trips",
+            "description": "Returns normalized trip rows, summary metrics, and data availability. Defaults to the current day and six preceding days in Asia/Kolkata. Idle time is currently unavailable from the upstream trip data."
+          }
+        },
+        {
+          "name": "Get trip report (date range and vehicle)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{localBaseUrl}}/api/reports/trips?from=2026-12-02&to=2026-12-08&vehicleId={{vehicle}}",
+              "host": ["{{localBaseUrl}}"],
+              "path": ["api", "reports", "trips"],
+              "query": [
+                {"key": "from", "value": "2026-12-02", "description": "Inclusive start date or ISO timestamp. Date-only values use Asia/Kolkata."},
+                {"key": "to", "value": "2026-12-08", "description": "Inclusive end date or ISO timestamp. Date-only values use Asia/Kolkata."},
+                {"key": "vehicleId", "value": "{{vehicle}}", "description": "Optional BatteryFlow vehicle ID. Remove this parameter for all authorized vehicles."}
+              ]
+            },
+            "description": "Returns report rows for the selected period and one authorized vehicle. The range cannot exceed seven days."
           }
         }
       ]
@@ -308,6 +461,486 @@
             },
             "url": "{{baseUrl}}/api/admins/{{userId}}/password-reset",
             "description": "Superadmin or an admin with depot access can set a password for an operator. New credentials are emailed to the operator. Authenticates with the authToken cookie saved by Postman after login."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Vehicles",
+      "description": "Fleet roster, live telemetry, SSE streams, metadata updates (single & Excel/JSON bulk), super_admin archive/restore, and empty-fields inspection.",
+      "item": [
+        {
+          "name": "List vehicles",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{localBaseUrl}}/api/vehicles",
+            "description": "Returns merged active vehicles (excludes archived vehicles). Supports ?status=&search=&refresh=1."
+          }
+        },
+        {
+          "name": "List archived vehicles (super_admin)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{localBaseUrl}}/api/vehicles/archived",
+            "description": "Superadmin only. Lists all archived vehicles that exist in BatteryFlow so they can be restored."
+          }
+        },
+        {
+          "name": "List empty fields across fleet",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{localBaseUrl}}/api/vehicles/empty-fields",
+            "description": "Lists each active vehicle's emptyCount and emptyFields (fields not provided by BatteryFlow or VehicleMetadata)."
+          }
+        },
+        {
+          "name": "Get single vehicle empty fields",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{localBaseUrl}}/api/vehicles/{{vehicle}}/empty-fields",
+            "description": "Identify vehicle by vehicleId (UUID) or IMEI. Returns emptyFields, populatedFromBatteryFlow, and populatedFromMetadata."
+          }
+        },
+        {
+          "name": "Get live fleet",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{localBaseUrl}}/api/vehicles/live?ids={{vehicle}}",
+              "host": ["{{localBaseUrl}}"],
+              "path": ["api", "vehicles", "live"],
+              "query": [{"key": "ids", "value": "{{vehicle}}", "description": "Optional comma-separated vehicle IDs."}]
+            },
+            "description": "Returns merged live telemetry for active vehicles. Supports ?ids=&refresh=1."
+          }
+        },
+        {
+          "name": "Stream live fleet (SSE)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{localBaseUrl}}/api/vehicles/live/stream",
+            "description": "Server-Sent Events stream. Sends initial snapshot and pushes vehicle_live_update whenever BatteryFlow live state changes."
+          }
+        },
+        {
+          "name": "Get vehicle Live tab",
+          "request": { "method": "GET", "header": [], "url": "{{localBaseUrl}}/api/vehicles/{{vehicle}}/live-tab", "description": "Live tab payload: merged vehicle telemetry, battery trend, recent timeline, and summary trips." }
+        },
+        {
+          "name": "Get vehicle Trips tab",
+          "request": { "method": "GET", "header": [], "url": "{{localBaseUrl}}/api/vehicles/{{vehicle}}/trips", "description": "Trip history. Optional ISO 8601 query parameters: from, to." }
+        },
+        {
+          "name": "Get vehicle Hardware tab",
+          "request": { "method": "GET", "header": [], "url": "{{localBaseUrl}}/api/vehicles/{{vehicle}}/hardware", "description": "Vehicle record and current hardware telemetry fields." }
+        },
+        {
+          "name": "Get vehicle Battery Specs tab",
+          "request": { "method": "GET", "header": [], "url": "{{localBaseUrl}}/api/vehicles/{{vehicle}}/battery-specs", "description": "Vehicle battery and charger specification fields." }
+        },
+        {
+          "name": "Get vehicle Charging tab",
+          "request": { "method": "GET", "header": [], "url": "{{localBaseUrl}}/api/vehicles/{{vehicle}}/charging", "description": "Charging sessions. Optional ISO 8601 query parameters: from, to." }
+        },
+        {
+          "name": "Get vehicle Parking tab",
+          "request": { "method": "GET", "header": [], "url": "{{localBaseUrl}}/api/vehicles/{{vehicle}}/parking", "description": "Parking sessions. Optional ISO 8601 query parameters: from, to." }
+        },
+        {
+          "name": "Get vehicle Compliance tab",
+          "request": { "method": "GET", "header": [], "url": "{{localBaseUrl}}/api/vehicles/{{vehicle}}/compliance", "description": "Insurance, warranty, fitness, AMC, and compliance fields." }
+        },
+        {
+          "name": "Get vehicle Passport tab",
+          "request": { "method": "GET", "header": [], "url": "{{localBaseUrl}}/api/vehicles/{{vehicle}}/passport", "description": "Registration, identity, ownership, financing, and invoice fields." }
+        },
+        {
+          "name": "Get vehicle Driver tab",
+          "request": { "method": "GET", "header": [], "url": "{{localBaseUrl}}/api/vehicles/{{vehicle}}/driver", "description": "Driver and hub supervisor contact fields." }
+        },
+        {
+          "name": "Get vehicle Manage tab",
+          "request": { "method": "GET", "header": [], "url": "{{localBaseUrl}}/api/vehicles/{{vehicle}}/manage", "description": "Vehicle fields used by the Manage tab." }
+        },
+        {
+          "name": "Get vehicle live data",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{localBaseUrl}}/api/vehicles/{{vehicle}}/live",
+            "description": "Single vehicle live telemetry by vehicleId or IMEI. Blocked (404) if archived."
+          }
+        },
+        {
+          "name": "Stream single vehicle live (SSE)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{localBaseUrl}}/api/vehicles/{{vehicle}}/live/stream",
+            "description": "Server-Sent Events stream for a single vehicle (by vehicleId or IMEI)."
+          }
+        },
+        {
+          "name": "Preview single vehicle update (Excel/CSV)",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": "",
+                  "description": "Upload .xlsx, .xls, or .csv. Matches the row for {{vehicle}} (or uses the single row if no identifier column)."
+                }
+              ]
+            },
+            "url": "{{localBaseUrl}}/api/vehicles/{{vehicle}}/preview",
+            "description": "Step 1: Previews { from, to } changes for a single vehicle from an Excel/CSV (or JSON) without saving."
+          }
+        },
+        {
+          "name": "Confirm single vehicle update (cookie or previewId)",
+          "request": {
+            "method": "PATCH",
+            "header": [{"key": "Content-Type", "value": "application/json"}],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"confirm\": true\n}",
+              "options": {"raw": {"language": "json"}}
+            },
+            "url": "{{localBaseUrl}}/api/vehicles/{{vehicle}}",
+            "description": "Step 2: Commits the previewed single-vehicle update using the 60-min vehiclePreviewId cookie (or optional previewId in JSON)."
+          }
+        },
+        {
+          "name": "Update single vehicle metadata",
+          "request": {
+            "method": "PATCH",
+            "header": [{"key": "Content-Type", "value": "application/json"}],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"color\": \"White\",\n  \"simNumber\": \"+91 98450 10317\",\n  \"driver\": \"R. Deshmukh\",\n  \"driverPhone\": \"+91 98456 78651\",\n  \"customerHubLatLong\": \"21.8380, 73.7191\"\n}",
+              "options": {"raw": {"language": "json"}}
+            },
+            "url": "{{localBaseUrl}}/api/vehicles/{{vehicle}}",
+            "description": "Updates non-BatteryFlow metadata fields by vehicleId or IMEI. Fields already supplied by BatteryFlow are skipped."
+          }
+        },
+        {
+          "name": "Preview bulk vehicle update (Excel/CSV upload)",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": "",
+                  "description": "Upload .xlsx, .xls, or .csv with an IMEI column and metadata columns."
+                }
+              ]
+            },
+            "url": "{{localBaseUrl}}/api/vehicles/bulk/preview",
+            "description": "Step 1: Parses Excel/CSV, matches rows by IMEI, and returns a per-vehicle { from, to } field diff + previewId without saving."
+          }
+        },
+        {
+          "name": "Confirm bulk vehicle update (cookie or previewId)",
+          "request": {
+            "method": "PATCH",
+            "header": [{"key": "Content-Type", "value": "application/json"}],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"confirm\": true\n}",
+              "options": {"raw": {"language": "json"}}
+            },
+            "url": "{{localBaseUrl}}/api/vehicles/bulk",
+            "description": "Step 2: Commits the previewed Excel updates using the 60-min bulkVehiclePreviewId cookie (or optional previewId in JSON)."
+          }
+        },
+        {
+          "name": "Bulk update vehicles (JSON)",
+          "request": {
+            "method": "PATCH",
+            "header": [{"key": "Content-Type", "value": "application/json"}],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"vehicles\": [\n    {\n      \"imei\": \"D6BBE827D588F347\",\n      \"color\": \"White\",\n      \"driver\": \"R. Deshmukh\",\n      \"simNumber\": \"+91 98450 10317\"\n    }\n  ]\n}",
+              "options": {"raw": {"language": "json"}}
+            },
+            "url": "{{localBaseUrl}}/api/vehicles/bulk",
+            "description": "Bulk updates non-BatteryFlow metadata fields by IMEI or vehicleId. Also supports multipart/form-data with an .xlsx, .xls, or .csv file."
+          }
+        },
+        {
+          "name": "Bulk update vehicles (Excel/CSV upload)",
+          "request": {
+            "method": "PATCH",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": "",
+                  "description": "Upload .xlsx, .xls, or .csv with an IMEI column and metadata columns."
+                }
+              ]
+            },
+            "url": "{{localBaseUrl}}/api/vehicles/bulk",
+            "description": "Parses the uploaded Excel/CSV, matches rows by IMEI against BatteryFlow, and updates only fields missing from BatteryFlow."
+          }
+        },
+        {
+          "name": "Archive vehicle (super_admin)",
+          "request": {
+            "method": "PATCH",
+            "header": [],
+            "url": "{{localBaseUrl}}/api/vehicles/{{vehicle}}/archive",
+            "description": "Superadmin only. Archives a vehicle by vehicleId or IMEI so it is hidden across fleet, drawer tab, and live endpoints."
+          }
+        },
+        {
+          "name": "Restore vehicle (super_admin)",
+          "request": {
+            "method": "PATCH",
+            "header": [],
+            "url": "{{localBaseUrl}}/api/vehicles/{{vehicle}}/restore",
+            "description": "Superadmin only. Restores an archived vehicle by vehicleId or IMEI back to the active fleet."
+          }
+        },
+        {
+          "name": "Get vehicle locations",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {"raw": "{{localBaseUrl}}/api/vehicles/{{vehicle}}/locations?from=2026-12-01T00:00:00Z&to=2026-12-02T00:00:00Z&limit=100", "host": ["{{localBaseUrl}}"], "path": ["api", "vehicles", "{{vehicle}}", "locations"], "query": [{"key": "from", "value": "2026-12-01T00:00:00Z", "description": "Optional start time."}, {"key": "to", "value": "2026-12-02T00:00:00Z", "description": "Optional end time."}, {"key": "cursor", "value": "", "description": "Optional pagination cursor."}, {"key": "limit", "value": "100", "description": "Optional page size."}]},
+            "description": "Route playback coordinates for a vehicle."
+          }
+        },
+        {
+          "name": "Get vehicle timeline",
+          "request": {"method": "GET", "header": [], "url": {"raw": "{{localBaseUrl}}/api/vehicles/{{vehicle}}/timeline?from=2026-12-01T00:00:00Z&to=2026-12-02T00:00:00Z", "host": ["{{localBaseUrl}}"], "path": ["api", "vehicles", "{{vehicle}}", "timeline"], "query": [{"key": "from", "value": "2026-12-01T00:00:00Z"}, {"key": "to", "value": "2026-12-02T00:00:00Z"}]}, "description": "Mapped trips, chargingSessions, parkingSessions, and timelineEvents."}
+        },
+        {
+          "name": "Get vehicle daily summary",
+          "request": {"method": "GET", "header": [], "url": {"raw": "{{localBaseUrl}}/api/vehicles/{{vehicle}}/daily?from=2026-12-01T00:00:00Z&to=2026-12-03T00:00:00Z", "host": ["{{localBaseUrl}}"], "path": ["api", "vehicles", "{{vehicle}}", "daily"], "query": [{"key": "from", "value": "2026-12-01T00:00:00Z"}, {"key": "to", "value": "2026-12-03T00:00:00Z"}]}, "description": "Daily vehicle summaries from BatteryFlow."}
+        },
+        {
+          "name": "Get vehicle battery history",
+          "request": {"method": "GET", "header": [], "url": {"raw": "{{localBaseUrl}}/api/vehicles/{{vehicle}}/battery?from=2026-12-01T00:00:00Z&to=2026-12-02T00:00:00Z&interval=1h", "host": ["{{localBaseUrl}}"], "path": ["api", "vehicles", "{{vehicle}}", "battery"], "query": [{"key": "from", "value": "2026-12-01T00:00:00Z"}, {"key": "to", "value": "2026-12-02T00:00:00Z"}, {"key": "interval", "value": "1h", "description": "Optional aggregation interval; defaults to 1h."}]}, "description": "Battery history series, sparkline24h, and sohSummary."}
+        }
+      ]
+    },
+    {
+      "name": "Geofences",
+      "description": "Geofence management. Hub geofences auto-create with a 2 km default radius when fetching BatteryFlow vehicles. Only super_admin can create/delete; super_admin and admin (within depot) can update.",
+      "item": [
+        {
+          "name": "List geofences",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{localBaseUrl}}/api/geofences",
+            "description": "Auto-syncs any new BatteryFlow hubs with a 2 km default radius, filters by depot, and enriches each zone with live inside-vehicle counts and members."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200) {",
+                  "  const body = pm.response.json();",
+                  "  if (body.data && body.data[0] && body.data[0].id) pm.collectionVariables.set('geofenceId', body.data[0].id);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get single geofence",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{localBaseUrl}}/api/geofences/{{geofenceId}}",
+            "description": "Returns one geofence with live inside-vehicle counts and member list."
+          }
+        },
+        {
+          "name": "Create geofence (super_admin)",
+          "request": {
+            "method": "POST",
+            "header": [{"key": "Content-Type", "value": "application/json"}],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Restricted Gate Zone\",\n  \"type\": \"Restricted\",\n  \"lat\": 21.8380,\n  \"lon\": 73.7350,\n  \"radius\": 1.5,\n  \"status\": \"Active\",\n  \"alerts\": \"Entry + exit\"\n}",
+              "options": {"raw": {"language": "json"}}
+            },
+            "url": "{{localBaseUrl}}/api/geofences",
+            "description": "Superadmin only. Creates a new geofence (default radius 2.0 km if omitted)."
+          }
+        },
+        {
+          "name": "Update geofence (admin / super_admin)",
+          "request": {
+            "method": "PATCH",
+            "header": [{"key": "Content-Type", "value": "application/json"}],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"radius\": 1.5,\n  \"status\": \"Active\",\n  \"alerts\": \"Entry + exit\"\n}",
+              "options": {"raw": {"language": "json"}}
+            },
+            "url": "{{localBaseUrl}}/api/geofences/{{geofenceId}}",
+            "description": "Superadmin or depot-scoped admin. Updates radius, lat, lon, status, alerts, name, type, or hub metadata."
+          }
+        },
+        {
+          "name": "Delete geofence (super_admin)",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{localBaseUrl}}/api/geofences/{{geofenceId}}",
+            "description": "Superadmin only. Deletes a geofence."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Alerts",
+      "description": "Real-time alerts auto-generated from BatteryFlow live telemetry (battery <= 20%, speed > 50 km/h, offline transitions, and geofence entry/exit).",
+      "item": [
+        {
+          "name": "List alerts",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{localBaseUrl}}/api/alerts?sev=all&period=today",
+              "host": ["{{localBaseUrl}}"],
+              "path": ["api", "alerts"],
+              "query": [
+                {"key": "sev", "value": "all", "description": "all | critical | warning | info"},
+                {"key": "period", "value": "today", "description": "all | today | 7days | 30days | custom"},
+                {"key": "search", "value": "", "disabled": true},
+                {"key": "actionable", "value": "true", "disabled": true}
+              ]
+            },
+            "description": "Lists alerts scoped to user depots and excluding archived vehicles."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200) {",
+                  "  const body = pm.response.json();",
+                  "  if (body.data && body.data[0] && body.data[0].id) pm.collectionVariables.set('alertId', body.data[0].id);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Stream live alerts (SSE)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{localBaseUrl}}/api/alerts/stream",
+            "description": "Server-Sent Events stream emitting snapshot and new_alert events in real time."
+          }
+        },
+        {
+          "name": "Mark all alerts read",
+          "request": {
+            "method": "PATCH",
+            "header": [],
+            "url": "{{localBaseUrl}}/api/alerts/read-all",
+            "description": "Marks all visible alerts as read."
+          }
+        },
+        {
+          "name": "Mark single alert read",
+          "request": {
+            "method": "PATCH",
+            "header": [],
+            "url": "{{localBaseUrl}}/api/alerts/{{alertId}}/read",
+            "description": "Marks a single alert as read."
+          }
+        },
+        {
+          "name": "Dismiss alert (admin / super_admin)",
+          "request": {
+            "method": "PATCH",
+            "header": [],
+            "url": "{{localBaseUrl}}/api/alerts/{{alertId}}/dismiss",
+            "description": "Dismisses/acknowledges an alert (requires alerts:dismiss)."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Settings",
+      "description": "General & alert policy threshold settings (EV telemetry thresholds, geofence notification toggles, and notification channels).",
+      "item": [
+        {
+          "name": "Get all settings",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{localBaseUrl}}/api/settings",
+            "description": "Returns organization & alert policy settings (requires settings:read)."
+          }
+        },
+        {
+          "name": "Update general & alert settings (super_admin)",
+          "request": {
+            "method": "PATCH",
+            "header": [{"key": "Content-Type", "value": "application/json"}],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"orgName\": \"Electrie Fleet\",\n  \"timezone\": \"IST (GMT+5:30)\",\n  \"overspeed\": 50,\n  \"lowBattery\": 20,\n  \"highBatteryTemp\": 45\n}",
+              "options": {"raw": {"language": "json"}}
+            },
+            "url": "{{localBaseUrl}}/api/settings",
+            "description": "Superadmin only (settings:update). Updates general and/or alert settings."
+          }
+        },
+        {
+          "name": "Get alert settings",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{localBaseUrl}}/api/settings/alerts",
+            "description": "Returns EV telemetry thresholds, geofence notification toggles, and notification channels."
+          }
+        },
+        {
+          "name": "Update alert settings (super_admin)",
+          "request": {
+            "method": "PATCH",
+            "header": [{"key": "Content-Type", "value": "application/json"}],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"overspeed\": 50,\n  \"lowBattery\": 20,\n  \"highBatteryTemp\": 45,\n  \"geofenceEntry\": true,\n  \"geofenceExit\": true,\n  \"channels\": {\n    \"push\": true,\n    \"email\": true,\n    \"sms\": false\n  }\n}",
+              "options": {"raw": {"language": "json"}}
+            },
+            "url": "{{localBaseUrl}}/api/settings/alerts",
+            "description": "Superadmin only (settings:update). Updates alert policy thresholds and immediately applies them to the live alert evaluator."
           }
         }
       ]

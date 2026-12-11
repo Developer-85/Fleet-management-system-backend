@@ -2,23 +2,41 @@ import app from './app.js';
 import { port } from './config/env.js';
 import { connectDB, disconnectDB } from './config/db.js';
 import logger from './utils/logger.js';
+import { startLiveTelemetryPoller, stopLiveTelemetryPoller } from './services/batteryFlow.service.js';
+import { startAlertEvaluator, stopAlertEvaluator } from './services/alert.service.js';
+import { startTripSyncService, stopTripSyncService } from './services/tripSync.service.js';
 
 let server;
+let shuttingDown = false;
 
-const start = async () => {
-  try {
-    await connectDB();
-    server = app.listen(port, () => {
-      logger.info(`Server running on http://localhost:${port}`);
-      logger.info(`Swagger docs at http://localhost:${port}/api-docs`);
-    });
-  } catch (err) {
-    logger.error(`Failed to start server: ${err.message}`);
-    process.exit(1);
+const connectDatabase = async () => {
+  while (!shuttingDown) {
+    try {
+      await connectDB();
+      startTripSyncService();
+      return;
+    } catch (err) {
+      logger.error(`MongoDB connection attempt failed (${err.name}${err.code ? ` ${err.code}` : ''}); retrying in 5 seconds`);
+      await new Promise((resolve) => setTimeout(resolve, 5000));
+    }
   }
 };
 
+const start = async () => {
+  server = app.listen(port, () => {
+    logger.info(`Server running on http://localhost:${port}`);
+    logger.info(`Swagger docs at http://localhost:${port}/api-docs`);
+    startAlertEvaluator();
+    startLiveTelemetryPoller();
+  });
+  connectDatabase();
+};
+
 const shutdown = async (signal) => {
+  shuttingDown = true;
+  stopAlertEvaluator();
+  stopLiveTelemetryPoller();
+  stopTripSyncService();
   logger.info(`${signal} received. Shutting down gracefully...`);
   if (server) {
     server.close(async () => {
