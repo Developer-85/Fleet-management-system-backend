@@ -58,7 +58,7 @@ const login = async (req, res) => {
   res.json({ success: true, data: publicUser(user) });
 };
 
-const me = async (req, res) => res.json({ success: true, data: publicUser(req.user) });
+const me = async (req, res) => res.json({ success: true, data: req.user ? publicUser(req.user) : null });
 
 const logout = async (req, res) => {
   await User.updateOne({ _id: req.user._id }, { $inc: { tokenVersion: 1 } });

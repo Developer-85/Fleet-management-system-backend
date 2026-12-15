@@ -72,7 +72,7 @@ const classifyLiveVehicle = ({ record, liveRecord }) => {
   const state = String(liveRecord?.state || record?.status || '').toLowerCase();
   const speed = numeric(liveRecord?.position?.speed_kmph ?? liveRecord?.speed_kmph ?? liveRecord?.speed) || 0;
   if (['offline', 'disconnected', 'standby'].some((part) => state.includes(part))) return 'offline';
-  if (state.includes('charg')) return 'charging';
+  if (liveRecord?.charging === true || liveRecord?.is_charging === true || state.includes('charg')) return 'charging';
   if (speed > 0 || ['online', 'moving', 'driving', 'in_transit'].some((part) => state.includes(part))) return 'moving';
   return 'idle';
 };

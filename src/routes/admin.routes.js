@@ -1,7 +1,7 @@
 import express from 'express';
 import asyncHandler from '../utils/asyncHandler.js';
 import * as controller from '../controllers/admin.controller.js';
-import { authenticate, allowRoles } from '../middlewares/auth.middleware.js';
+import { authenticate, authenticateOptional, allowRoles } from '../middlewares/auth.middleware.js';
 const router = express.Router();
 const adminRouter = express.Router();
 
@@ -117,7 +117,7 @@ router.post('/auth/reset-password-otp', asyncHandler(controller.resetPasswordWit
  *   get:
  *     summary: Get the current account
  *     tags: [Authentication]
- *     security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+ *     description: Returns the current account, or null when no valid session is present.
  *     responses:
  *       200:
  *         description: Current account
@@ -127,10 +127,9 @@ router.post('/auth/reset-password-otp', asyncHandler(controller.resetPasswordWit
  *               type: object
  *               properties:
  *                 success: { type: boolean }
- *                 data: { $ref: '#/components/schemas/Account' }
- *       401: { description: Authentication required }
+ *                 data: { oneOf: [{ $ref: '#/components/schemas/Account' }, { type: 'null' }] }
  */
-router.get('/auth/me', authenticate, asyncHandler(controller.me));
+router.get('/auth/me', authenticateOptional, asyncHandler(controller.me));
 
 /**
  * @swagger
