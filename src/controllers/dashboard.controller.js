@@ -4,6 +4,7 @@ import Trip from '../models/Trip.js';
 import { getTripSyncStatus } from '../services/tripSync.service.js';
 import ApiError from '../utils/ApiError.js';
 import * as bf from '../services/batteryFlow.service.js';
+import { isVehicleCharging } from '../services/alert.service.js';
 import { mergeVehicleRecord } from '../utils/vehicleMapper.js';
 import { calculateEsgImpact, esgFactors } from '../config/esg.config.js';
 
@@ -71,16 +72,35 @@ const buildAlertScope = async (user) => {
 const classifyLiveVehicle = ({ record, liveRecord }) => {
   const state = String(liveRecord?.state || record?.status || '').toLowerCase();
   const speed = numeric(liveRecord?.position?.speed_kmph ?? liveRecord?.speed_kmph ?? liveRecord?.speed) || 0;
-  if (['offline', 'disconnected', 'standby'].some((part) => state.includes(part))) return 'offline';
-  if (liveRecord?.charging === true || liveRecord?.is_charging === true || state.includes('charg')) return 'charging';
-  if (speed > 0 || ['online', 'moving', 'driving', 'in_transit'].some((part) => state.includes(part))) return 'moving';
+  const vehicleId = record?.id || liveRecord?.vehicle_id || liveRecord?.id;
+  if (['offline', 'disconnected', 'standby', 'no_data'].some((part) => state.includes(part))) return 'offline';
+  const explicitCharging = liveRecord?.charging === true || liveRecord?.is_charging === true || state.includes('charg');
+  const isMoving = speed > 0 || ['online', 'moving', 'driving', 'in_transit'].some((part) => state.includes(part));
+  if (explicitCharging || (!isMoving && isVehicleCharging(vehicleId))) return 'charging';
+  if (isMoving) return 'moving';
   return 'idle';
 };
 
+const toStatusVehicleSummary = ({ record, liveRecord }) => ({
+  id: record.id,
+  name: record.name,
+  plate: record.plate,
+  soc: numeric(liveRecord?.soc_pct) ?? record.battery ?? null,
+  location: record.location || null,
+  hubName: record.customerHubName || null,
+  lastSeen: record.lastSeen || null,
+  observedAt: record.observedAt || null,
+});
+
 const statusSplitFor = (vehicles) => {
   const split = { moving: 0, charging: 0, idle: 0, offline: 0 };
-  for (const vehicle of vehicles) split[classifyLiveVehicle(vehicle)]++;
-  return { ...split, total: vehicles.length };
+  const vehiclesByStatus = { moving: [], charging: [], idle: [], offline: [] };
+  for (const vehicle of vehicles) {
+    const bucket = classifyLiveVehicle(vehicle);
+    split[bucket]++;
+    vehiclesByStatus[bucket].push(toStatusVehicleSummary(vehicle));
+  }
+  return { ...split, total: vehicles.length, vehiclesByStatus };
 };
 
 export const getDashboardLiveStatus = async (req, res) => {
@@ -229,9 +249,12 @@ export const getDashboardSummary = async (req, res) => {
     let tempTotal = 0;
     let tempCount = 0;
     const liveVehicleStatusSplit = { moving: 0, charging: 0, idle: 0, offline: 0 };
+    const vehiclesByStatus = { moving: [], charging: [], idle: [], offline: [] };
     for (const { record, liveRecord } of vehicles) {
       if (Object.hasOwn(fleet, record.status)) fleet[record.status]++;
-      liveVehicleStatusSplit[classifyLiveVehicle({ record, liveRecord })]++;
+      const bucket = classifyLiveVehicle({ record, liveRecord });
+      liveVehicleStatusSplit[bucket]++;
+      vehiclesByStatus[bucket].push(toStatusVehicleSummary({ record, liveRecord }));
       const soc = numeric(liveRecord.soc_pct);
       if (soc === null) batteryBuckets.unknown++;
       else {
@@ -301,6 +324,7 @@ export const getDashboardSummary = async (req, res) => {
         liveVehicleStatusSplit: {
           ...liveVehicleStatusSplit,
           total: Object.values(liveVehicleStatusSplit).reduce((sum, count) => sum + count, 0),
+          vehiclesByStatus,
         },
         battery: {
           averageSocPct: socCount ? Number((socTotal / socCount).toFixed(1)) : null,

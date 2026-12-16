@@ -21,6 +21,11 @@ const vehicleTelemetryState = new Map(); // canonicalId -> { soc, isCharging, ov
 const vehicleGeofenceState = new Map(); // `${canonicalId}:${geofenceId}` -> boolean
 let unsubscribeLive = null;
 
+export const isVehicleCharging = (vehicleId) => {
+  if (!vehicleId) return false;
+  return Boolean(vehicleTelemetryState.get(String(vehicleId))?.isCharging);
+};
+
 export const formatAlert = (doc) => {
   const d = typeof doc.toObject === 'function' ? doc.toObject() : doc;
   const occurred = new Date(d.occurredAt || d.createdAt || Date.now());
