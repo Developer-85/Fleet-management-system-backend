@@ -5,7 +5,7 @@
   "description": "Node.js MVC starter: health check, MongoDB, Swagger, error handling, logging",
   "main": "src/server.js",
   "scripts": {
-    "start": "node src/server.js",
+    "start": "nodemon src/server.js",
     "dev": "nodemon src/server.js",
     "create:super-admin": "node scripts/createSuperAdmin.js"
   },
