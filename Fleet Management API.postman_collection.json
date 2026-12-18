@@ -553,6 +553,10 @@
           "request": { "method": "GET", "header": [], "url": "{{localBaseUrl}}/api/vehicles/{{vehicle}}/parking", "description": "Parking sessions. Optional ISO 8601 query parameters: from, to." }
         },
         {
+          "name": "Get vehicle Stoppage tab",
+          "request": { "method": "GET", "header": [], "url": "{{localBaseUrl}}/api/vehicles/{{vehicle}}/stoppage", "description": "Chronological stoppage history with battery drain. Optional ISO 8601 query parameters: from, to." }
+        },
+        {
           "name": "Get vehicle Compliance tab",
           "request": { "method": "GET", "header": [], "url": "{{localBaseUrl}}/api/vehicles/{{vehicle}}/compliance", "description": "Insurance, warranty, fitness, AMC, and compliance fields." }
         },
@@ -731,7 +735,7 @@
         },
         {
           "name": "Get vehicle timeline",
-          "request": {"method": "GET", "header": [], "url": {"raw": "{{localBaseUrl}}/api/vehicles/{{vehicle}}/timeline?from=2026-12-01T00:00:00Z&to=2026-12-02T00:00:00Z", "host": ["{{localBaseUrl}}"], "path": ["api", "vehicles", "{{vehicle}}", "timeline"], "query": [{"key": "from", "value": "2026-12-01T00:00:00Z"}, {"key": "to", "value": "2026-12-02T00:00:00Z"}]}, "description": "Mapped trips, chargingSessions, parkingSessions, and timelineEvents."}
+          "request": {"method": "GET", "header": [], "url": {"raw": "{{localBaseUrl}}/api/vehicles/{{vehicle}}/timeline?from=2026-12-01T00:00:00Z&to=2026-12-02T00:00:00Z", "host": ["{{localBaseUrl}}"], "path": ["api", "vehicles", "{{vehicle}}", "timeline"], "query": [{"key": "from", "value": "2026-12-01T00:00:00Z"}, {"key": "to", "value": "2026-12-02T00:00:00Z"}]}, "description": "Mapped trips, chargingSessions, parkingSessions, stoppages, and timelineEvents."}
         },
         {
           "name": "Get vehicle daily summary",

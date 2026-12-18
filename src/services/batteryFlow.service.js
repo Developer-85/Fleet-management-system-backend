@@ -8,9 +8,15 @@ const BASE_URL = (process.env.BATTERYFLOW_BASE_URL || 'https://mobility.batteryf
 const API_KEY = process.env.BATTERYFLOW_API_KEY || '';
 const VEHICLES_TTL_MS = Number(process.env.BATTERYFLOW_VEHICLES_TTL_MS) || 24 * 60 * 60 * 1000;
 const LIVE_POLL_MS = Number(process.env.BATTERYFLOW_LIVE_POLL_MS) || 10 * 1000;
+const EFFICIENCY_TTL_MS = Number(process.env.BATTERYFLOW_EFFICIENCY_TTL_MS) || 15 * 60 * 1000;
+const SOH_1Y_TTL_MS = Number(process.env.BATTERYFLOW_SOH_1Y_TTL_MS) || 60 * 60 * 1000;
 
 let vehiclesCache = { data: null, fetchedAt: 0 };
 let liveCache = { data: null, fetchedAt: 0, refreshAfterMs: 10_000 };
+let efficiencyCache = { map: new Map(), fetchedAt: 0 };
+let efficiencyInflight = null;
+const soh1YCache = new Map();
+const soh1YInflight = new Map();
 const timelineCache = new Map();
 const timelineInflight = new Map();
 let pollTimer = null;
@@ -219,6 +225,123 @@ export async function getVehicleBattery(vehicle, { from, to, interval = '1h' } =
   });
 }
 
+const extractSohValue = (b = {}) => {
+  const raw = b.soh_mean ?? b.soh ?? b.soh_pct;
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === 'object') {
+    const val = raw.mean ?? raw.avg ?? raw.max ?? raw.min ?? null;
+    return typeof val === 'number' && !Number.isNaN(val) ? val : null;
+  }
+  const num = Number(raw);
+  return Number.isNaN(num) ? null : num;
+};
+
+const extractCyclesValue = (b = {}) => {
+  const raw = b.bms_cycle_count ?? b.cycle_count ?? b.cycles;
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === 'object') {
+    const val = raw.max ?? raw.mean ?? raw.min ?? null;
+    return typeof val === 'number' && !Number.isNaN(val) ? Math.round(val) : null;
+  }
+  const num = Number(raw);
+  return Number.isNaN(num) ? null : Math.round(num);
+};
+
+/**
+ * Fetches 1 year (365 days) of SoH history in 30-day chunks (BatteryFlow max 31d/call)
+ * and aggregates into monthly points, cached for 1 hour per vehicle.
+ */
+export async function getVehicleSohHistory1Y(vehicle, { maxCapacityKwh = 12.8 } = {}) {
+  const cached = soh1YCache.get(vehicle);
+  if (cached && Date.now() - cached.fetchedAt < SOH_1Y_TTL_MS) {
+    return cached.data;
+  }
+  if (soh1YInflight.has(vehicle)) {
+    return soh1YInflight.get(vehicle);
+  }
+
+  const request = (async () => {
+    const nowMs = Date.now();
+    const chunkMs = 30 * 24 * 60 * 60 * 1000;
+    const totalDaysMs = 365 * 24 * 60 * 60 * 1000;
+    const windows = [];
+    for (let end = nowMs; end > nowMs - totalDaysMs; end -= chunkMs) {
+      const start = Math.max(nowMs - totalDaysMs, end - chunkMs);
+      windows.push({
+        from: new Date(start).toISOString(),
+        to: new Date(end).toISOString(),
+      });
+    }
+    windows.reverse();
+
+    const allBuckets = [];
+    const batchSize = 4;
+    for (let i = 0; i < windows.length; i += batchSize) {
+      const batch = windows.slice(i, i + batchSize);
+      const results = await Promise.allSettled(
+        batch.map((w) => getVehicleBattery(vehicle, { from: w.from, to: w.to, interval: '1h' }))
+      );
+      for (const res of results) {
+        if (res.status !== 'fulfilled' || !res.value) continue;
+        const rows = Array.isArray(res.value)
+          ? res.value
+          : res.value?.buckets || res.value?.series || res.value?.data || [];
+        allBuckets.push(...rows);
+      }
+    }
+
+    const monthlyMap = new Map();
+    for (const b of allBuckets) {
+      const soh = extractSohValue(b);
+      if (soh === null) continue;
+      const ts = b.start || b.bucket_start || b.timestamp || b.time;
+      if (!ts) continue;
+      const d = new Date(ts);
+      if (Number.isNaN(d.getTime())) continue;
+      const monthKey = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Kolkata',
+        year: 'numeric',
+        month: '2-digit',
+      }).format(d);
+      const cycles = extractCyclesValue(b);
+      const prev = monthlyMap.get(monthKey);
+      if (!prev || d.getTime() >= prev.tsMs) {
+        monthlyMap.set(monthKey, {
+          monthKey,
+          tsMs: d.getTime(),
+          timestamp: ts,
+          soh: Number(soh.toFixed(1)),
+          cycles,
+        });
+      }
+    }
+
+    const points = [...monthlyMap.values()]
+      .sort((a, b) => a.tsMs - b.tsMs)
+      .map(({ timestamp, soh, cycles }) => ({ timestamp, soh, cycles }));
+
+    const latestPoint = points[points.length - 1] || null;
+    const currentSoh = latestPoint?.soh ?? null;
+    const cap = Number(maxCapacityKwh) || 12.8;
+
+    const summary = {
+      soh: currentSoh,
+      cycles: latestPoint?.cycles ?? null,
+      maxCapacityKwh: cap,
+      retainedKwh: currentSoh != null ? Number(((currentSoh / 100) * cap).toFixed(1)) : null,
+      points,
+    };
+
+    soh1YCache.set(vehicle, { data: summary, fetchedAt: Date.now() });
+    return summary;
+  })().finally(() => {
+    soh1YInflight.delete(vehicle);
+  });
+
+  soh1YInflight.set(vehicle, request);
+  return request;
+}
+
 // 5. Single-vehicle timeline (trips, stops, charging sessions; max 7 days/call)
 export async function getVehicleTimeline(vehicle, { from, to } = {}) {
   const safeFrom = ensureIsoWithTz(from);
@@ -282,6 +405,71 @@ export async function getVehicleDaily(vehicle, { from, to } = {}) {
     from: ensureIsoWithTz(from),
     to: ensureIsoWithTz(to),
   });
+}
+
+export function getCachedEfficiencyMap() {
+  return efficiencyCache.map;
+}
+
+/**
+ * Computes 30-day distance-weighted efficiency (Wh/km) from BatteryFlow `/vehicles/:id/daily`
+ * (matching the BatteryFlow dashboard) and caches it for 15 minutes.
+ */
+export async function getFleetEfficiencyMap(vehicles = [], { forceRefresh = false } = {}) {
+  const fresh = efficiencyCache.map.size > 0 && Date.now() - efficiencyCache.fetchedAt < EFFICIENCY_TTL_MS;
+  if (!forceRefresh && fresh) {
+    return efficiencyCache.map;
+  }
+  if (efficiencyInflight) {
+    return efficiencyInflight;
+  }
+
+  efficiencyInflight = (async () => {
+    const fleet = Array.isArray(vehicles) && vehicles.length > 0
+      ? vehicles
+      : (await getFleetVehicles(false)).vehicles;
+
+    const to = liveCache.data?.server_time || new Date().toISOString();
+    const from = new Date(Date.parse(to) - 30 * 24 * 60 * 60 * 1000).toISOString();
+
+    const nextMap = new Map();
+    const batchSize = 5;
+    for (let i = 0; i < fleet.length; i += batchSize) {
+      const batch = fleet.slice(i, i + batchSize);
+      const results = await Promise.allSettled(
+        batch.map(async (v) => {
+          const id = v.vehicle_id || v.id;
+          if (!id) return null;
+          const daily = await getVehicleDaily(id, { from, to });
+          const rows = Array.isArray(daily) ? daily : daily?.days || daily?.daily || daily?.data || [];
+          const totalDistKm = rows.reduce((sum, d) => sum + (Number(d.distance_km) || 0), 0);
+          const totalEnergyKwh = rows.reduce((sum, d) => sum + (Number(d.energy_used_kwh) || 0), 0);
+          if (totalDistKm <= 0 || totalEnergyKwh <= 0) return null;
+          return {
+            id,
+            whPerKm: Math.round((totalEnergyKwh / totalDistKm) * 1000),
+            source: 'batteryflow_30d',
+          };
+        })
+      );
+
+      for (const res of results) {
+        if (res.status === 'fulfilled' && res.value) {
+          nextMap.set(res.value.id, {
+            whPerKm: res.value.whPerKm,
+            source: res.value.source,
+          });
+        }
+      }
+    }
+
+    efficiencyCache = { map: nextMap, fetchedAt: Date.now() };
+    return nextMap;
+  })().finally(() => {
+    efficiencyInflight = null;
+  });
+
+  return efficiencyInflight;
 }
 
 // Background poller matching BatteryFlow refresh_after_s (default 10s)

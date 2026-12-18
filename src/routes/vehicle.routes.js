@@ -49,6 +49,7 @@ router.get('/:vehicle/hardware', requirePermission('vehicles:read'), asyncHandle
 router.get('/:vehicle/battery-specs', requirePermission('vehicles:read'), asyncHandler(drawerTabController.getVehicleBatterySpecsTab));
 router.get('/:vehicle/charging', requirePermission('vehicles:read', 'telemetry:read'), asyncHandler(drawerTabController.getVehicleChargingTab));
 router.get('/:vehicle/parking', requirePermission('vehicles:read', 'telemetry:read'), asyncHandler(drawerTabController.getVehicleParkingTab));
+router.get('/:vehicle/stoppage', requirePermission('vehicles:read', 'telemetry:read'), asyncHandler(drawerTabController.getVehicleStoppageTab));
 router.get('/:vehicle/compliance', requirePermission('vehicles:read'), asyncHandler(drawerTabController.getVehicleComplianceTab));
 router.get('/:vehicle/passport', requirePermission('vehicles:read'), asyncHandler(drawerTabController.getVehiclePassportTab));
 router.get('/:vehicle/driver', requirePermission('vehicles:read'), asyncHandler(drawerTabController.getVehicleDriverTab));

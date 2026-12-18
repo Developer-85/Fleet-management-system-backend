@@ -22,6 +22,10 @@ export const listVehicles = async (req, res) => {
     bf.getFleetLive({ forceRefresh }),
     findMetadataState(),
   ]);
+  const efficiencyMap = await bf.getFleetEfficiencyMap(bfVehicles, { forceRefresh }).catch((err) => {
+    logger.warn(`Fleet efficiency map skipped: ${err.message}`);
+    return bf.getCachedEfficiencyMap();
+  });
   const liveVehicles = Array.isArray(bfLiveRes?.vehicles) ? bfLiveRes.vehicles : [];
   warmReverseGeocodeCache(liveVehicles);
   syncHubGeofencesFromBatteryFlow({ bfVehicles, liveVehicles, metaDocs: metaState.docs }).catch((err) => {
@@ -31,6 +35,7 @@ export const listVehicles = async (req, res) => {
     bfVehicles,
     liveVehicles,
     metaState,
+    efficiencyMap,
     user: req.user,
     source: 'fleet',
   });

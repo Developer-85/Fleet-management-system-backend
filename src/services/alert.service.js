@@ -7,6 +7,7 @@ import * as bf from './batteryFlow.service.js';
 import { haversineKm } from './geofence.service.js';
 import { getSettings } from './settings.service.js';
 import logger from '../utils/logger.js';
+import { formatVehicleName, formatVehiclePlate } from '../utils/vehicleMapper.js';
 
 const IST_TZ = 'Asia/Kolkata';
 const ALERT_COOLDOWN_MS = Number(process.env.ALERT_COOLDOWN_MS) || 30 * 60 * 1000;
@@ -151,10 +152,10 @@ export async function evaluateLiveVehicleAlerts(changedVehicles = []) {
     }
 
     const meta = metaById.get(canonicalId) || (imeiUpper && metaByImei.get(imeiUpper)) || {};
-    const plate = bfVehicle.registration || lv.registration || meta.plate || '—';
-    const oem = bfVehicle.make || meta.oem || 'Electrie';
-    const model = bfVehicle.model || meta.model || '—';
-    const vehicleName = meta.name || `${oem} ${model} (${plate})`.trim();
+    const rawPlate = bfVehicle.registration || lv.registration || meta.plate || '—';
+    const model = bfVehicle.model || meta.model || null;
+    const plate = formatVehiclePlate({ model, plate: rawPlate });
+    const vehicleName = formatVehicleName({ name: meta.name, label: bfVehicle.label, plate: rawPlate });
     const hubName = bfVehicle.hub || meta.customerHubName || meta.hubName || null;
     const hubKey = hubName ? String(hubName).toLowerCase().trim() : null;
     const hubId = meta.hubId || null;

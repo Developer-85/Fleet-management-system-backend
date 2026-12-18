@@ -99,7 +99,14 @@ export const matchMeta = (bfVehicle, bfLive, maps) => {
   );
 };
 
-export const buildMergedVehicles = ({ bfVehicles = [], liveVehicles = [], metaState, user, source = 'fleet' }) => {
+export const buildMergedVehicles = ({
+  bfVehicles = [],
+  liveVehicles = [],
+  metaState,
+  efficiencyMap = null,
+  user,
+  source = 'fleet',
+}) => {
   const bfById = new Map();
   bfVehicles.forEach((v) => {
     const id = v.id || v.vehicle_id;
@@ -120,7 +127,8 @@ export const buildMergedVehicles = ({ bfVehicles = [], liveVehicles = [], metaSt
         const id = lv.vehicle_id || lv.id;
         const bfVehicle = bfById.get(id) || {};
         const meta = matchMeta(bfVehicle, lv, metaState);
-        return mergeVehicleRecord({ bfVehicle, bfLive: lv, meta });
+        const bfEfficiency = efficiencyMap?.get(id) || null;
+        return mergeVehicleRecord({ bfVehicle, bfLive: lv, bfEfficiency, meta });
       });
   } else {
     const baseVehicles = bfVehicles.length > 0 ? bfVehicles : liveVehicles;
@@ -130,7 +138,8 @@ export const buildMergedVehicles = ({ bfVehicles = [], liveVehicles = [], metaSt
         const id = v.id || v.vehicle_id;
         const live = liveById.get(id) || {};
         const meta = matchMeta(v, live, metaState);
-        return mergeVehicleRecord({ bfVehicle: v, bfLive: live, meta });
+        const bfEfficiency = efficiencyMap?.get(id) || null;
+        return mergeVehicleRecord({ bfVehicle: v, bfLive: live, bfEfficiency, meta });
       });
   }
 

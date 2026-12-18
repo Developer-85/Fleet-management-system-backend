@@ -57,6 +57,30 @@ export function mapBatteryFlowStateToUiStatus(bfState, socPct, batteryTempC, sta
   }
 }
 
+/**
+ * Formats a concise vehicle display name using custom metadata, BatteryFlow label, or plate.
+ */
+export function formatVehicleName({ name, label, plate } = {}) {
+  const customName = name ? String(name).trim() : '';
+  if (customName) return customName;
+  const bfLabel = label ? String(label).trim() : '';
+  if (bfLabel) return bfLabel;
+  return plate ? String(plate).trim() : '—';
+}
+
+/**
+ * Formats the display plate as `model (plate)` when model is available.
+ */
+export function formatVehiclePlate({ model, plate } = {}) {
+  const cleanPlate = plate ? String(plate).trim() : '—';
+  if (!cleanPlate || cleanPlate === '—') return '—';
+  const cleanModel = model ? String(model).trim() : '';
+  if (cleanModel && cleanModel !== '—') {
+    return `${cleanModel} (${cleanPlate})`;
+  }
+  return cleanPlate;
+}
+
 export const BATTERYFLOW_FIELD_EXTRACTORS = {
   plate: (bf = {}) => bf.registration,
   deviceId: (bf = {}) => bf.imei,
@@ -244,9 +268,15 @@ export function getVehicleEmptyFieldsReport({ bfVehicle = {}, meta = {} }) {
   };
 }
 
-export function mergeVehicleRecord({ bfVehicle = {}, bfLive = {}, bfLatestBattery = null, meta = {} }) {
+export function mergeVehicleRecord({
+  bfVehicle = {},
+  bfLive = {},
+  bfLatestBattery = null,
+  bfEfficiency = null,
+  meta = {},
+}) {
   const id = bfVehicle.id || bfVehicle.vehicle_id || bfLive.vehicle_id || meta.vehicleId;
-  const plate = bfVehicle.registration || bfLive.registration || meta.plate || '—';
+  const rawPlate = bfVehicle.registration || bfLive.registration || meta.plate || '—';
   const deviceId = bfVehicle.imei || bfLive.imei || meta.deviceId || id;
 
   const soc = bfLive.soc_pct ?? bfLatestBattery?.soc_mean ?? bfLatestBattery?.soc ?? null;
@@ -265,11 +295,33 @@ export function mergeVehicleRecord({ bfVehicle = {}, bfLive = {}, bfLatestBatter
     bfVehicle.battery_capacity_kwh ??
     meta.batteryCapacityKwh ??
     null;
-  const totalRangeKm = meta.totalRangeKm ?? (capacityKwh ? Math.round(capacityKwh * 4.5) : null);
+
+  // Method 2: Rolling 7d Wh/km (with model/hub median fallback) + SoH + 5% reserve SoC
+  const RESERVE_SOC_PCT = 5;
+  const efficiencyWhPerKm = bfEfficiency?.whPerKm ? Math.round(bfEfficiency.whPerKm) : null;
+  const kwhPerKm = efficiencyWhPerKm ? efficiencyWhPerKm / 1000 : null;
+  const sohFactor = soh !== null && soh !== undefined ? Number(soh) / 100 : 1;
+  const usableCapacityKwh = capacityKwh ? Number(capacityKwh) * sohFactor : null;
+
+  const totalRangeKm =
+    meta.totalRangeKm ??
+    (usableCapacityKwh && kwhPerKm
+      ? Math.round(usableCapacityKwh / kwhPerKm)
+      : capacityKwh
+      ? Math.round(capacityKwh * 4.5)
+      : null);
+
+  const usableSocFraction =
+    soc !== null && soc !== undefined
+      ? kwhPerKm
+        ? Math.max(0, (Number(soc) - RESERVE_SOC_PCT) / (100 - RESERVE_SOC_PCT))
+        : Number(soc) / 100
+      : null;
+
   const rangeKm =
     meta.rangeKm ??
-    (soc !== null && soc !== undefined && totalRangeKm !== null
-      ? Math.round((Number(soc) / 100) * totalRangeKm)
+    (usableSocFraction !== null && totalRangeKm !== null
+      ? Math.round(usableSocFraction * totalRangeKm)
       : null);
 
   const lat = bfLive.position?.lat ?? meta.lat ?? null;
@@ -281,12 +333,13 @@ export function mergeVehicleRecord({ bfVehicle = {}, bfLive = {}, bfLatestBatter
   const status = mapBatteryFlowStateToUiStatus(bfLive.state, soc, batteryTempC, meta.statusOverride);
   const oem = bfVehicle.make || meta.oem || null;
   const model = bfVehicle.model || meta.model || null;
+  const plate = formatVehiclePlate({ model, plate: rawPlate });
   const customerHubName = bfVehicle.hub || meta.customerHubName || meta.hubName || null;
 
   return {
     // Core IDs
     id,
-    name: meta.name || `${oem || ''} ${model || ''} (${plate})`.trim(),
+    name: formatVehicleName({ name: meta.name, label: bfVehicle.label, plate: rawPlate }),
     plate,
     type: meta.type || null,
     assetType: bfVehicle.vehicle_type || meta.assetType || null,
@@ -320,6 +373,8 @@ export function mergeVehicleRecord({ bfVehicle = {}, bfLive = {}, bfLatestBatter
     ageS: bfLive.age_s ?? null,
     rangeKm,
     totalRangeKm,
+    efficiencyWhPerKm,
+    efficiencySource: bfEfficiency?.source || null,
     locked: meta.locked ?? false,
     signal: computeSignal(bfLive),
 
@@ -445,7 +500,9 @@ export function mapTimelineResponse(rawTimeline, vehicleMeta = {}) {
   const trips = [];
   const chargingSessions = [];
   const parkingSessions = [];
+  const stoppages = [];
   const seenParkingSessions = new Set();
+  const seenStoppages = new Set();
   const timelineEvents = [];
 
   items.forEach((item, idx) => {
@@ -587,6 +644,43 @@ export function mapTimelineResponse(rawTimeline, vehicleMeta = {}) {
         });
       }
 
+      const rawEndAt = item.end || item.end_time || item.ended_at || item.endedAt || null;
+      const stopDurationSec = item.duration_s
+        ?? (startAt ? Math.max(0, ((rawEndAt ? new Date(rawEndAt).getTime() : Date.now()) - new Date(startAt).getTime()) / 1000) : 0);
+      const stopLocation = rawLocation || getCachedLocation(parkLat, parkLon) || vehicleMeta.location || 'Stopped Location';
+      const drainPct = startSoc != null && endSoc != null
+        ? Math.max(0, Number((startSoc - endSoc).toFixed(1)))
+        : null;
+      const stopDedupeKey = item.session_id
+        ? `session:${item.session_id}`
+        : `${stopLocation}|${startAt || ''}|${rawEndAt || ''}`;
+      if (!seenStoppages.has(stopDedupeKey)) {
+        seenStoppages.add(stopDedupeKey);
+        stoppages.push({
+          id: String(sessionId || `stop-${idx + 1}`),
+          locationName: stopLocation,
+          location: stopLocation,
+          address: stopLocation,
+          lat: parkLat,
+          lon: parkLon,
+          startTime: toIstTimeLabel(startAt),
+          endTime: rawEndAt ? toIstTimeLabel(rawEndAt) : 'Ongoing',
+          dateLabel: toIstDateStr(startAt),
+          date: toIstDateStr(startAt),
+          duration: formatDuration(stopDurationSec),
+          durationSec: Math.round(stopDurationSec),
+          period: getDateCategory(startAt),
+          isCurrent: !rawEndAt,
+          startSoc,
+          endSoc,
+          drainPct,
+          charging: Boolean(item.charging),
+          startedAt: startAt || null,
+          endedAt: rawEndAt,
+          _startMs: startAt ? new Date(startAt).getTime() : 0,
+        });
+      }
+
       if (!timelineEvents.some((event) => event.id === String(sessionId || `evt-stop-${idx}`))) timelineEvents.push({
         id: String(sessionId || `evt-stop-${idx}`),
         timestamp: formatRelativeTime(endAt),
@@ -604,6 +698,77 @@ export function mapTimelineResponse(rawTimeline, vehicleMeta = {}) {
     trips[trips.length - 1].isLastRide = true;
   }
 
+  const normalizedParking = buildParkingSessionsFromRecords(parkingSessions);
+
+  const normalizedStoppages = stoppages
+    .sort((a, b) => b._startMs - a._startMs)
+    .map(({ _startMs, ...stop }) => stop);
+
+  return {
+    trips: trips.reverse(), // newest first for TripsTab
+    chargingSessions: chargingSessions.reverse(),
+    parkingSessions: normalizedParking,
+    stoppages: normalizedStoppages,
+    timelineEvents: timelineEvents.reverse().slice(0, 20),
+  };
+}
+
+/**
+ * Merge nearby same-place stops (<= 500 m, <= 10 min gap) and group repeated
+ * parking visits on a ~100 m grid or by location name.
+ * Accepts either raw timeline parking entries or MongoDB ParkingSession docs.
+ */
+export function buildParkingSessionsFromRecords(records = [], vehicleMeta = {}) {
+  if (!Array.isArray(records) || records.length === 0) return [];
+
+  const normalizedInputs = records.map((record, idx) => {
+    if (Number.isFinite(record._startMs)) return record;
+
+    const startIso = record.startedAt instanceof Date
+      ? record.startedAt.toISOString()
+      : record.startedAt;
+    const endIso = record.endedAt instanceof Date
+      ? record.endedAt.toISOString()
+      : (record.endedAt || null);
+    const startMs = startIso ? new Date(startIso).getTime() : NaN;
+    const endMs = endIso
+      ? new Date(endIso).getTime()
+      : (Number.isFinite(startMs) && Number.isFinite(record.durationSec)
+        ? startMs + record.durationSec * 1000
+        : Date.now());
+    const startSoc = record.startSoc ?? null;
+    const endSoc = record.endSoc ?? null;
+    const socDelta = startSoc != null && endSoc != null ? Number((endSoc - startSoc).toFixed(1)) : 0;
+    const lat = record.lat ?? null;
+    const lon = record.lon ?? null;
+    const location = record.location
+      || getCachedLocation(lat, lon)
+      || vehicleMeta.location
+      || GENERIC_PARKED_LOCATION;
+    const isCurrent = Boolean(record.isCurrent || !endIso);
+
+    return {
+      id: String(record.sessionId || record.id || `park-${idx + 1}`),
+      location,
+      depotName: record.depotName || vehicleMeta.customerHubName || vehicleMeta.hubName || vehicleMeta.location || 'Fleet Hub',
+      lat,
+      lon,
+      checkIn: toIstTimeLabel(startIso),
+      checkOut: endIso ? toIstTimeLabel(endIso) : 'Present',
+      duration: formatDuration(record.durationSec ?? Math.max(0, (endMs - startMs) / 1000)),
+      period: getDateCategory(startIso),
+      status: isCurrent ? 'Active' : 'Completed',
+      isCurrent,
+      startSoc,
+      endSoc,
+      drainPercent: `${socDelta >= 0 ? '+' : ''}${socDelta}%`,
+      _startMs: startMs,
+      _endMs: endMs,
+      _startAt: startIso,
+      _endAt: endIso,
+    };
+  });
+
   // A vehicle can produce several short stop events while it remains at one site.
   // Treat nearby same-place stops separated by at most 10 minutes as one visit.
   const distanceMeters = (a, b) => {
@@ -615,7 +780,8 @@ export function mapTimelineResponse(rawTimeline, vehicleMeta = {}) {
       + Math.cos(radians(a.lat)) * Math.cos(radians(b.lat)) * Math.sin(dLon / 2) ** 2;
     return 6_371_000 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
   };
-  const chronologicalParking = parkingSessions
+
+  const chronologicalParking = normalizedInputs
     .filter((session) => Number.isFinite(session._startMs))
     .sort((a, b) => a._startMs - b._startMs);
   const mergedParking = [];
@@ -628,7 +794,7 @@ export function mapTimelineResponse(rawTimeline, vehicleMeta = {}) {
     if (samePlace && gapMs <= 10 * 60 * 1000 && session._endMs >= previous._startMs) {
       previous._endMs = Math.max(previous._endMs, session._endMs);
       previous._endAt = previous._endMs === session._endMs ? session._endAt : previous._endAt;
-      previous.checkOut = toIstTimeLabel(previous._endAt);
+      previous.checkOut = previous._endAt ? toIstTimeLabel(previous._endAt) : 'Present';
       previous.duration = formatDuration(Math.max(0, (previous._endMs - previous._startMs) / 1000));
       previous.endSoc = session.endSoc;
       if (previous.startSoc != null && previous.endSoc != null) {
@@ -641,14 +807,7 @@ export function mapTimelineResponse(rawTimeline, vehicleMeta = {}) {
       mergedParking.push({ ...session });
     }
   }
-  const normalizedParking = groupRepeatedParkingSessions(mergedParking);
-
-  return {
-    trips: trips.reverse(), // newest first for TripsTab
-    chargingSessions: chargingSessions.reverse(),
-    parkingSessions: normalizedParking,
-    timelineEvents: timelineEvents.reverse().slice(0, 20),
-  };
+  return groupRepeatedParkingSessions(mergedParking);
 }
 
 const GRID_STEP_DEG = 0.0009; // ~100 m latitude step
@@ -794,6 +953,34 @@ export async function enrichTripLocations(trips = [], { maxWaitLookups = 4, time
   }));
 }
 
+const GENERIC_STOPPED_LOCATION = 'Stopped Location';
+
+async function resolveGenericLocations(entries, { isGeneric, applyLocation, timeoutMs = 1500, maxLookups = 5 } = {}) {
+  if (!Array.isArray(entries) || entries.length === 0) return entries;
+
+  let lookups = 0;
+  for (const entry of entries) {
+    if (!isGeneric(entry) || !hasCoordinates(entry)) continue;
+
+    const cached = getCachedLocation(entry.lat, entry.lon);
+    if (cached) {
+      applyLocation(entry, cached);
+      continue;
+    }
+
+    if (lookups < maxLookups) {
+      lookups += 1;
+      const geocoded = await reverseGeocode(entry.lat, entry.lon, { timeoutMs });
+      if (geocoded) applyLocation(entry, geocoded);
+    } else {
+      // Warm remaining uncached coordinates in the background without blocking the response.
+      reverseGeocode(entry.lat, entry.lon, { timeoutMs: 0 });
+    }
+  }
+
+  return entries;
+}
+
 /**
  * Reverse-geocode grouped parking sessions whose location is still generic
  * ('Parked Location') when valid coordinates are present, then merge any
@@ -802,29 +989,38 @@ export async function enrichTripLocations(trips = [], { maxWaitLookups = 4, time
 export async function enrichParkingSessionLocations(sessions, { timeoutMs = 1500, maxLookups = 5 } = {}) {
   if (!Array.isArray(sessions) || sessions.length === 0) return sessions;
 
-  let lookups = 0;
-  for (const session of sessions) {
-    if (!isGenericLocation(session.location) || !hasCoordinates(session)) continue;
-
-    const cached = getCachedLocation(session.lat, session.lon);
-    if (cached) {
-      session.location = cached;
-      continue;
-    }
-
-    if (lookups < maxLookups) {
-      lookups += 1;
-      const geocoded = await reverseGeocode(session.lat, session.lon, { timeoutMs });
-      if (geocoded) session.location = geocoded;
-    } else {
-      // Warm remaining uncached coordinates in the background without blocking the response.
-      reverseGeocode(session.lat, session.lon, { timeoutMs: 0 });
-    }
-  }
+  await resolveGenericLocations(sessions, {
+    isGeneric: (session) => isGenericLocation(session.location),
+    applyLocation: (session, label) => {
+      session.location = label;
+    },
+    timeoutMs,
+    maxLookups,
+  });
 
   const merged = mergeParkingByLocationName(sessions);
   sessions.splice(0, sessions.length, ...merged);
   return sessions;
+}
+
+/**
+ * Reverse-geocode stoppage entries whose location is still generic
+ * ('Stopped Location') when valid coordinates are present.
+ */
+export async function enrichStoppageLocations(stoppages, { timeoutMs = 1500, maxLookups = 5 } = {}) {
+  return resolveGenericLocations(stoppages, {
+    isGeneric: (stop) => {
+      const normalized = String(stop.locationName || stop.location || '').trim().toLowerCase();
+      return !normalized || normalized === GENERIC_STOPPED_LOCATION.toLowerCase();
+    },
+    applyLocation: (stop, label) => {
+      stop.locationName = label;
+      stop.location = label;
+      stop.address = label;
+    },
+    timeoutMs,
+    maxLookups,
+  });
 }
 
 const extractStat = (val, preferredKey = 'mean') => {
@@ -880,7 +1076,12 @@ export function mapBatterySeries(rawBattery, vehicleMeta = {}) {
   });
 
   const maxCapacityKwh = Number(vehicleMeta.batteryCapacityKwh) || 12.8;
-  const currentSoh = extractStat(latestBucket.soh_mean ?? latestBucket.soh ?? latestBucket.soh_pct) ?? vehicleMeta.health ?? null;
+  const latestSohFromCurve = sohCurve.length > 0 ? sohCurve[sohCurve.length - 1].soh : null;
+  const currentSoh =
+    extractStat(latestBucket.soh_mean ?? latestBucket.soh ?? latestBucket.soh_pct) ??
+    latestSohFromCurve ??
+    vehicleMeta.health ??
+    null;
   const latestVoltage = extractStat(latestBucket.voltage_mean ?? latestBucket.pack_voltage_mean ?? latestBucket.voltage_v);
   const latestCurrent = extractStat(latestBucket.current_mean ?? latestBucket.current_a);
   const latestTemp = extractStat(latestBucket.max_cell_temp_c ?? latestBucket.cell_temp_max_c ?? latestBucket.cell_temp_max ?? latestBucket.temp_c);

@@ -5,6 +5,7 @@ import logger from './utils/logger.js';
 import { startLiveTelemetryPoller, stopLiveTelemetryPoller } from './services/batteryFlow.service.js';
 import { startAlertEvaluator, stopAlertEvaluator } from './services/alert.service.js';
 import { startTripSyncService, stopTripSyncService } from './services/tripSync.service.js';
+import { startParkingSyncService, stopParkingSyncService } from './services/parkingSync.service.js';
 
 let server;
 let shuttingDown = false;
@@ -14,6 +15,7 @@ const connectDatabase = async () => {
     try {
       await connectDB();
       startTripSyncService();
+      startParkingSyncService();
       return;
     } catch (err) {
       logger.error(`MongoDB connection attempt failed (${err.name}${err.code ? ` ${err.code}` : ''}); retrying in 5 seconds`);
@@ -37,6 +39,7 @@ const shutdown = async (signal) => {
   stopAlertEvaluator();
   stopLiveTelemetryPoller();
   stopTripSyncService();
+  stopParkingSyncService();
   logger.info(`${signal} received. Shutting down gracefully...`);
   if (server) {
     server.close(async () => {

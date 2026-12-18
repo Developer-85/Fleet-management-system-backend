@@ -3,6 +3,7 @@ import Trip from '../models/Trip.js';
 import ApiError from '../utils/ApiError.js';
 import * as bf from '../services/batteryFlow.service.js';
 import { getTripSyncStatus } from '../services/tripSync.service.js';
+import { formatVehicleName, formatVehiclePlate } from '../utils/vehicleMapper.js';
 
 const IST = 'Asia/Kolkata';
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -106,14 +107,16 @@ export const getTripReport = async (req, res) => {
       || {};
     const archived = meta.archived === true;
     const hub = raw.hub_id || raw.hub || meta.hubId || meta.customerHubName || meta.hubName || meta.location || '';
+    const rawPlate = raw.registration || meta.plate || '—';
+    const model = raw.model || meta.model || null;
     return {
       id: String(id || ''),
       meta,
       archived,
       hubId: hub,
-      name: meta.name || `${raw.make || 'Electrie'} ${raw.model || meta.model || ''} (${raw.registration || meta.plate || '—'})`.trim(),
-      plate: raw.registration || meta.plate || '—',
-      model: raw.model || meta.model || '—',
+      name: formatVehicleName({ name: meta.name, label: raw.label, plate: rawPlate }),
+      plate: formatVehiclePlate({ model, plate: rawPlate }),
+      model: model || '—',
       driver: meta.driver || 'Unassigned',
       customerHubName: raw.hub || meta.customerHubName || meta.hubName || meta.location || null,
     };

@@ -29,11 +29,16 @@ export const getFleetLive = async (req, res) => {
     findMetadataState(),
   ]);
   const liveVehicles = Array.isArray(bfLiveRes?.vehicles) ? bfLiveRes.vehicles : [];
+  let efficiencyMap = bf.getCachedEfficiencyMap();
+  if (efficiencyMap.size === 0 && bfVehicles.length > 0) {
+    bf.getFleetEfficiencyMap(bfVehicles).catch(() => {});
+  }
   warmReverseGeocodeCache(liveVehicles);
   const merged = buildMergedVehicles({
     bfVehicles,
     liveVehicles,
     metaState,
+    efficiencyMap,
     user: req.user,
     source: 'live',
   });
@@ -65,6 +70,7 @@ export const streamFleetLive = async (req, res) => {
     bfVehicles,
     liveVehicles: initialLive,
     metaState,
+    efficiencyMap: bf.getCachedEfficiencyMap(),
     user: req.user,
     source: 'live',
   });
@@ -103,6 +109,7 @@ export const streamFleetLive = async (req, res) => {
         bfVehicles: latestBfVehicles,
         liveVehicles: relevant,
         metaState: latestMetaState,
+        efficiencyMap: bf.getCachedEfficiencyMap(),
         user: req.user,
         source: 'live',
       });
