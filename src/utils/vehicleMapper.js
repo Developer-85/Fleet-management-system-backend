@@ -753,6 +753,7 @@ export function buildParkingSessionsFromRecords(records = [], vehicleMeta = {}) 
       depotName: record.depotName || vehicleMeta.customerHubName || vehicleMeta.hubName || vehicleMeta.location || 'Fleet Hub',
       lat,
       lon,
+      date: toIstDateStr(startIso),
       checkIn: toIstTimeLabel(startIso),
       checkOut: endIso ? toIstTimeLabel(endIso) : 'Present',
       duration: formatDuration(record.durationSec ?? Math.max(0, (endMs - startMs) / 1000)),
@@ -824,32 +825,53 @@ const isGenericLocation = (location) => {
 };
 
 const getParkingLocationKey = (session) => {
+  const dayKey = session.date || session.period || 'unknown';
   if (hasCoordinates(session)) {
     const latCell = Math.round(Number(session.lat) / GRID_STEP_DEG);
     const lonCell = Math.round(Number(session.lon) / GRID_STEP_DEG);
-    return `grid:${latCell}|${lonCell}`;
+    return `${dayKey}|grid:${latCell}|${lonCell}`;
   }
   const name = String(session.location || '').trim().toLowerCase();
-  return isGenericLocation(name) ? `id:${session.id}` : `name:${name}`;
+  return isGenericLocation(name) ? `${dayKey}|id:${session.id}` : `${dayKey}|name:${name}`;
 };
 
 const formatParkCountLabel = (count) => `${count} ${count === 1 ? 'time' : 'times'} park here`;
 
+const buildVisitEntry = (session) => ({
+  id: session.id,
+  checkIn: session.checkIn,
+  checkOut: session.checkOut,
+  duration: session.duration,
+  startSoc: session.startSoc ?? null,
+  endSoc: session.endSoc ?? null,
+  drainPercent: session.drainPercent || '0%',
+  isCurrent: Boolean(session.isCurrent),
+});
+
+const parseSocDelta = (session) => {
+  if (session.startSoc != null && session.endSoc != null) {
+    return Number((session.endSoc - session.startSoc).toFixed(1));
+  }
+  const parsed = Number.parseFloat(String(session.drainPercent || '0').replace('%', ''));
+  return Number.isFinite(parsed) ? parsed : 0;
+};
+
 /**
  * Merge parking entries (already ordered newest-first) that share the same
- * non-generic location name into a single entry.
+ * day and non-generic location name into a single entry.
  */
 function mergeParkingByLocationName(sessions) {
   const byName = new Map();
 
   for (const session of sessions) {
+    const dayKey = session.date || session.period || 'unknown';
     const normalized = String(session.location || '').trim().toLowerCase();
-    const key = isGenericLocation(normalized) ? `id:${session.id}` : `name:${normalized}`;
+    const key = isGenericLocation(normalized) ? `${dayKey}|id:${session.id}` : `${dayKey}|name:${normalized}`;
     const existing = byName.get(key);
     const sessionDurationSec = parkingDurationSecMap.get(session) ?? 0;
 
     if (!existing) {
-      const clone = { ...session };
+      const clone = { ...session, visits: Array.isArray(session.visits) ? [...session.visits] : [buildVisitEntry(session)] };
       parkingDurationSecMap.set(clone, sessionDurationSec);
       byName.set(key, clone);
       continue;
@@ -857,9 +879,12 @@ function mergeParkingByLocationName(sessions) {
 
     const totalCount = (existing.parkCount || 1) + (session.parkCount || 1);
     const totalDurationSec = (parkingDurationSecMap.get(existing) ?? 0) + sessionDurationSec;
+    const totalDelta = Number((parseSocDelta(existing) + parseSocDelta(session)).toFixed(1));
     existing.parkCount = totalCount;
     existing.parkCountLabel = formatParkCountLabel(totalCount);
     existing.duration = formatDuration(totalDurationSec);
+    existing.drainPercent = `${totalDelta >= 0 ? '+' : ''}${totalDelta}%`;
+    existing.visits = [...(existing.visits || []), ...(session.visits || [buildVisitEntry(session)])];
     parkingDurationSecMap.set(existing, totalDurationSec);
   }
 
@@ -867,9 +892,9 @@ function mergeParkingByLocationName(sessions) {
 }
 
 /**
- * Collapse repeated parking visits on a ~100 m grid (or by name when
- * coordinates are unavailable) into one entry with accumulated duration
- * and a visit count label.
+ * Collapse repeated parking visits on the same day and ~100 m grid (or by name
+ * when coordinates are unavailable) into one entry with accumulated duration,
+ * total battery drain %, and individual visit windows.
  */
 function groupRepeatedParkingSessions(mergedParking) {
   const grouped = new Map();
@@ -878,6 +903,8 @@ function groupRepeatedParkingSessions(mergedParking) {
     const visitDurationSec = Number.isFinite(session._endMs)
       ? Math.max(0, (session._endMs - session._startMs) / 1000)
       : 0;
+    const visitDelta = parseSocDelta(session);
+    const visitEntry = buildVisitEntry(session);
     const key = getParkingLocationKey(session);
     const existing = grouped.get(key);
 
@@ -886,15 +913,19 @@ function groupRepeatedParkingSessions(mergedParking) {
         ...session,
         parkCount: 1,
         _totalDurationSec: visitDurationSec,
+        _totalSocDelta: visitDelta,
+        _visits: [{ ...visitEntry, _startMs: session._startMs }],
       });
       continue;
     }
 
     existing.parkCount += 1;
     existing._totalDurationSec += visitDurationSec;
+    existing._totalSocDelta = Number((existing._totalSocDelta + visitDelta).toFixed(1));
+    existing._visits.push({ ...visitEntry, _startMs: session._startMs });
 
     if (session._startMs >= existing._startMs) {
-      const { parkCount, _totalDurationSec, location: existingLocation } = existing;
+      const { parkCount, _totalDurationSec, _totalSocDelta, _visits, location: existingLocation } = existing;
       const preferredLocation = isGenericLocation(session.location) && !isGenericLocation(existingLocation)
         ? existingLocation
         : session.location;
@@ -902,18 +933,25 @@ function groupRepeatedParkingSessions(mergedParking) {
         location: preferredLocation,
         parkCount,
         _totalDurationSec,
+        _totalSocDelta,
+        _visits,
       });
     }
   }
 
   const normalized = Array.from(grouped.values())
     .sort((a, b) => b._startMs - a._startMs)
-    .map(({ _startMs, _endMs, _startAt, _endAt, _totalDurationSec, ...session }) => {
+    .map(({ _startMs, _endMs, _startAt, _endAt, _totalDurationSec, _totalSocDelta, _visits, ...session }) => {
+      const visits = _visits
+        .sort((a, b) => b._startMs - a._startMs)
+        .map(({ _startMs: _vStart, ...visit }) => visit);
       const entry = {
         ...session,
         duration: formatDuration(_totalDurationSec),
+        drainPercent: `${_totalSocDelta >= 0 ? '+' : ''}${_totalSocDelta}%`,
         parkCount: session.parkCount,
         parkCountLabel: formatParkCountLabel(session.parkCount),
+        visits,
       };
       parkingDurationSecMap.set(entry, _totalDurationSec);
       return entry;

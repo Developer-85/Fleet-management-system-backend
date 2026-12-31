@@ -138,6 +138,8 @@ export const getDashboardHourlyTrips = async (req, res) => {
   if (!['7d', '30d'].includes(period)) {
     throw new ApiError(400, 'Invalid period. Use 7d or 30d.');
   }
+  const hubParam = req.query.hub ? String(req.query.hub).trim() : 'all';
+  const hubFilter = hubParam && hubParam.toLowerCase() !== 'all' ? hubParam : 'all';
 
   const days = period === '30d' ? 30 : 7;
   const today = todayInIst();
@@ -154,17 +156,38 @@ export const getDashboardHourlyTrips = async (req, res) => {
   ]);
   const metaById = new Map(metadata.filter((meta) => meta.vehicleId).map((meta) => [String(meta.vehicleId), meta]));
   const metaByDevice = new Map(metadata.filter((meta) => meta.deviceId).map((meta) => [String(meta.deviceId).toUpperCase(), meta]));
-  const vehicles = roster.map((vehicle) => {
+  const authorizedVehicles = roster.map((vehicle) => {
     const id = String(vehicle.vehicle_id || vehicle.id);
     const meta = metaById.get(id) || metaByDevice.get(String(vehicle.imei || '').toUpperCase()) || {};
     return { id, record: mergeVehicleRecord({ bfVehicle: vehicle, meta }), archived: meta.archived };
   }).filter(({ record, archived }) => !archived && depotAllowed(record, req.user));
 
+  const hubMap = new Map();
+  for (const { record } of authorizedVehicles) {
+    const label = String(record.customerHubName || record.hubName || record.location || record.hubId || '').trim();
+    if (!label) continue;
+    const key = label.toLowerCase();
+    if (!hubMap.has(key)) hubMap.set(key, label);
+  }
+  const hubs = Array.from(hubMap.values()).sort((a, b) => a.localeCompare(b));
+
+  const vehicles = hubFilter === 'all'
+    ? authorizedVehicles
+    : authorizedVehicles.filter(({ record }) => {
+        const wanted = hubFilter.toLowerCase();
+        return [record.hubId, record.hubName, record.customerHubName, record.location].some((value) => {
+          const candidate = String(value || '').toLowerCase().trim();
+          return candidate && (candidate === wanted || candidate.includes(wanted) || wanted.includes(candidate));
+        });
+      });
+
   const vehicleIds = vehicles.map(({ id }) => String(id));
-  const [storedTrips, syncStatus] = await Promise.all([
-    Trip.find({ vehicleId: { $in: vehicleIds }, startedAt: { $gte: from, $lte: to } }).select('startedAt').lean(),
-    getTripSyncStatus(vehicleIds),
-  ]);
+  const [storedTrips, syncStatus] = vehicleIds.length
+    ? await Promise.all([
+        Trip.find({ vehicleId: { $in: vehicleIds }, startedAt: { $gte: from, $lte: to } }).select('startedAt distanceKm').lean(),
+        getTripSyncStatus(vehicleIds),
+      ])
+    : [[], []];
   const incompleteBackfills = syncStatus.filter((status) => !status.backfillComplete).length;
   const makeHourlyCounts = () => Array.from({ length: 24 }, (_, hour) => ({ hour: String(hour).padStart(2, '0'), count: 0 }));
   const buckets = [];
@@ -173,7 +196,7 @@ export const getDashboardHourlyTrips = async (req, res) => {
       const date = new Date(firstDay);
       date.setUTCDate(firstDay.getUTCDate() + day);
       const dateKey = date.toISOString().slice(0, 10);
-      buckets.push({ label: dateKey, from: dateKey, to: dateKey, count: 0, hourly: makeHourlyCounts() });
+      buckets.push({ label: dateKey, from: dateKey, to: dateKey, count: 0, distanceKm: 0, hourly: makeHourlyCounts() });
     }
   } else {
     for (let day = 0; day < days; day += 7) {
@@ -183,25 +206,45 @@ export const getDashboardHourlyTrips = async (req, res) => {
       end.setUTCDate(start.getUTCDate() + 6);
       if (end > todayUtc) end.setTime(todayUtc.getTime());
       const endKey = end.toISOString().slice(0, 10);
-      buckets.push({ label: `Week ${buckets.length + 1}`, from: start.toISOString().slice(0, 10), to: endKey, count: 0, hourly: makeHourlyCounts() });
+      buckets.push({ label: `Week ${buckets.length + 1}`, from: start.toISOString().slice(0, 10), to: endKey, count: 0, distanceKm: 0, hourly: makeHourlyCounts() });
     }
   }
   const totalHourly = makeHourlyCounts();
+  let totalDistanceKm = 0;
   for (const trip of storedTrips) {
     const tripDate = new Intl.DateTimeFormat('en-CA', { timeZone: IST }).format(trip.startedAt);
     const dayOffset = Math.floor((Date.parse(`${tripDate}T00:00:00.000Z`) - firstDay.getTime()) / DAY_MS);
     if (dayOffset < 0 || dayOffset >= days) continue;
     const bucketIndex = period === '7d' ? dayOffset : Math.floor(dayOffset / 7);
     const hour = Number(hourInIst(trip.startedAt));
+    const distance = numeric(trip.distanceKm) || 0;
     buckets[bucketIndex].count++;
+    buckets[bucketIndex].distanceKm += distance;
     buckets[bucketIndex].hourly[hour].count++;
     totalHourly[hour].count++;
+    totalDistanceKm += distance;
+  }
+
+  for (const bucket of buckets) {
+    bucket.distanceKm = Number(bucket.distanceKm.toFixed(1));
   }
 
   res.json({
     success: true,
     generatedAt: new Date().toISOString(),
-    data: { period, from: from.toISOString(), to: to.toISOString(), count: buckets.reduce((sum, bucket) => sum + bucket.count, 0), buckets, hourly: totalHourly, vehiclesWithTripDataUnavailable: 0, vehiclesWithBackfillIncomplete: incompleteBackfills },
+    data: {
+      period,
+      hub: hubFilter,
+      hubs,
+      from: from.toISOString(),
+      to: to.toISOString(),
+      count: buckets.reduce((sum, bucket) => sum + bucket.count, 0),
+      totalDistanceKm: Number(totalDistanceKm.toFixed(1)),
+      buckets,
+      hourly: totalHourly,
+      vehiclesWithTripDataUnavailable: 0,
+      vehiclesWithBackfillIncomplete: incompleteBackfills,
+    },
   });
 };
 

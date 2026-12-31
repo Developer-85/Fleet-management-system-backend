@@ -68,8 +68,12 @@ router.get('/live-status', authenticate, requirePermission('dashboard:read'), as
  *         name: period
  *         schema: { type: string, enum: [7d, 30d], default: 7d }
  *         description: Seven days are returned by day; 30 days are split into consecutive weeks.
+ *       - in: query
+ *         name: hub
+ *         schema: { type: string, default: all }
+ *         description: Optional hub/depot filter (case-insensitive match against vehicle hubId, hubName, customerHubName, or location).
  *     responses:
- *       200: { description: Hourly trip counts and period buckets }
+ *       200: { description: Hourly trip counts, total distance km, period buckets, and available hubs }
  *       400: { description: Invalid period }
  *       401: { description: Authentication required }
  *       403: { description: Dashboard read permission required }
