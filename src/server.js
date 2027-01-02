@@ -6,6 +6,7 @@ import { startLiveTelemetryPoller, stopLiveTelemetryPoller } from './services/ba
 import { startAlertEvaluator, stopAlertEvaluator } from './services/alert.service.js';
 import { startTripSyncService, stopTripSyncService } from './services/tripSync.service.js';
 import { startParkingSyncService, stopParkingSyncService } from './services/parkingSync.service.js';
+import { startOdometerSyncService, stopOdometerSyncService } from './services/odometerSync.service.js';
 
 let server;
 let shuttingDown = false;
@@ -16,6 +17,7 @@ const connectDatabase = async () => {
       await connectDB();
       startTripSyncService();
       startParkingSyncService();
+      startOdometerSyncService();
       return;
     } catch (err) {
       logger.error(`MongoDB connection attempt failed (${err.name}${err.code ? ` ${err.code}` : ''}); retrying in 5 seconds`);
@@ -40,6 +42,7 @@ const shutdown = async (signal) => {
   stopLiveTelemetryPoller();
   stopTripSyncService();
   stopParkingSyncService();
+  stopOdometerSyncService();
   logger.info(`${signal} received. Shutting down gracefully...`);
   if (server) {
     server.close(async () => {

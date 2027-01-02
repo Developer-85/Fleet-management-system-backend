@@ -1,4 +1,7 @@
 import VehicleMetadata from '../models/Vehicle.js';
+import DailyOdometer from '../models/DailyOdometer.js';
+import { istDateKey } from '../services/odometerSync.service.js';
+import ApiError from '../utils/ApiError.js';
 import logger from '../utils/logger.js';
 import * as bf from '../services/batteryFlow.service.js';
 import { reverseGeocode, warmReverseGeocodeCache } from '../services/geocode.service.js';
@@ -243,4 +246,217 @@ export const getVehicleDaily = async (req, res) => {
   const { from, to } = req.query;
   const raw = await bf.getVehicleDaily(canonicalId, { from, to });
   res.json({ success: true, data: raw });
+};
+
+const shiftDateKey = (dateKey, deltaDays) => {
+  const d = new Date(`${dateKey}T00:00:00.000Z`);
+  d.setUTCDate(d.getUTCDate() + deltaDays);
+  return d.toISOString().slice(0, 10);
+};
+
+const getMonthBounds = (monthKey) => {
+  const [year, month] = monthKey.split('-').map(Number);
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const start = `${monthKey}-01`;
+  const end = `${monthKey}-${String(daysInMonth).padStart(2, '0')}`;
+  return { year, month, daysInMonth, start, end };
+};
+
+const previousMonthKey = (monthKey) => {
+  const [year, month] = monthKey.split('-').map(Number);
+  const d = new Date(Date.UTC(year, month - 2, 1));
+  return d.toISOString().slice(0, 7);
+};
+
+const buildDailySeries = (dates, snapshotByDate, todayKey, liveOdometerKm) => {
+  const days = dates.map((date) => {
+    const snap = snapshotByDate.get(date);
+    const isToday = date === todayKey;
+    const isFreshStart = Boolean(snap && snap.midnightOdometerKm !== null && snap.isFresh !== false);
+    return {
+      date,
+      dayOfMonth: Number(date.slice(8, 10)),
+      label: date.slice(5),
+      startOdometerKm: isFreshStart ? snap.midnightOdometerKm : null,
+      endOdometerKm: null,
+      distanceKm: 0,
+      isToday,
+      hasSnapshot: isFreshStart,
+      isEstimated: false,
+      offlineGapDays: 0,
+      offlineGapTotalKm: 0,
+    };
+  });
+
+  // Walk days up to today and distribute any multi-day offline odometer jumps evenly
+  let anchorIdx = null;
+  let anchorOdo = null;
+
+  for (let i = 0; i < days.length; i += 1) {
+    const day = days[i];
+    if (day.date > todayKey) break;
+
+    if (anchorIdx === null && day.startOdometerKm !== null) {
+      anchorIdx = i;
+      anchorOdo = day.startOdometerKm;
+    }
+
+    if (anchorIdx === null) continue;
+
+    const snap = snapshotByDate.get(day.date);
+    const nextSnap = snapshotByDate.get(shiftDateKey(day.date, 1));
+
+    let freshEndOdo = null;
+    if (day.isToday) {
+      if (liveOdometerKm !== null) freshEndOdo = liveOdometerKm;
+      else if (snap?.isFresh !== false && snap?.latestOdometerKm != null) freshEndOdo = snap.latestOdometerKm;
+    } else if (nextSnap && nextSnap.midnightOdometerKm !== null && nextSnap.isFresh !== false) {
+      freshEndOdo = nextSnap.midnightOdometerKm;
+    } else if (snap && snap.latestOdometerKm !== null && snap.isFresh !== false && !nextSnap) {
+      freshEndOdo = snap.latestOdometerKm;
+    }
+
+    if (freshEndOdo !== null) {
+      const gapTotalKm = Number(Math.max(0, freshEndOdo - anchorOdo).toFixed(1));
+      const spanDays = i - anchorIdx + 1;
+      if (spanDays === 1) {
+        days[i].startOdometerKm = anchorOdo;
+        days[i].endOdometerKm = freshEndOdo;
+        days[i].distanceKm = gapTotalKm;
+      } else {
+        const basePerDay = Number((gapTotalKm / spanDays).toFixed(1));
+        let distributed = 0;
+        for (let j = anchorIdx; j <= i; j += 1) {
+          const isLastInSpan = j === i;
+          const km = isLastInSpan
+            ? Number(Math.max(0, gapTotalKm - distributed).toFixed(1))
+            : basePerDay;
+          distributed = Number((distributed + km).toFixed(1));
+          days[j].distanceKm = km;
+          days[j].isEstimated = true;
+          days[j].offlineGapDays = spanDays;
+          days[j].offlineGapTotalKm = gapTotalKm;
+        }
+        days[anchorIdx].startOdometerKm = anchorOdo;
+        days[i].endOdometerKm = freshEndOdo;
+      }
+      anchorIdx = i + 1;
+      anchorOdo = freshEndOdo;
+    }
+  }
+
+  return days;
+};
+
+// GET /api/vehicles/:vehicle/daily-distance?month=YYYY-MM&period=30d
+export const getVehicleDailyDistance = async (req, res) => {
+  const { canonicalId } = await resolveVehicleContext(req.params.vehicle, req.user);
+  const todayKey = istDateKey();
+  const currentMonth = todayKey.slice(0, 7);
+  const periodParam = String(req.query.period || '').toLowerCase();
+  const isRolling30d = periodParam === '30d';
+  const monthParam = req.query.month ? String(req.query.month).trim() : currentMonth;
+
+  if (!isRolling30d && !/^\d{4}-\d{2}$/.test(monthParam)) {
+    throw new ApiError(400, 'Invalid month format. Use YYYY-MM.');
+  }
+
+  let selectedDates = [];
+  if (isRolling30d) {
+    for (let i = 29; i >= 0; i -= 1) {
+      selectedDates.push(shiftDateKey(todayKey, -i));
+    }
+  } else {
+    const { daysInMonth } = getMonthBounds(monthParam);
+    for (let day = 1; day <= daysInMonth; day += 1) {
+      selectedDates.push(`${monthParam}-${String(day).padStart(2, '0')}`);
+    }
+  }
+
+  const isCurrentMonth = !isRolling30d && monthParam === currentMonth;
+  const prevMonth = previousMonthKey(currentMonth);
+  const prevBounds = getMonthBounds(prevMonth);
+
+  const queryStart = isCurrentMonth && prevBounds.start < selectedDates[0]
+    ? prevBounds.start
+    : selectedDates[0];
+  const queryEnd = shiftDateKey(selectedDates[selectedDates.length - 1], 1);
+
+  const [snapshots, allVehicleMonths, liveRecord] = await Promise.all([
+    DailyOdometer.find({
+      vehicleId: canonicalId,
+      date: { $gte: queryStart, $lte: queryEnd },
+    }).lean(),
+    DailyOdometer.find({ vehicleId: canonicalId }).select('date').lean(),
+    bf.getVehicleLive(canonicalId).catch(() => null),
+  ]);
+
+  const liveOdometerKm = liveRecord?.odometer_km !== null && liveRecord?.odometer_km !== undefined && Number.isFinite(Number(liveRecord.odometer_km))
+    ? Number(liveRecord.odometer_km)
+    : null;
+
+  const snapshotByDate = new Map(snapshots.map((item) => [item.date, item]));
+  const days = buildDailySeries(selectedDates, snapshotByDate, todayKey, liveOdometerKm);
+  const totalDistanceKm = Number(days.reduce((sum, d) => sum + d.distanceKm, 0).toFixed(1));
+  const activeDays = days.filter((d) => d.date <= todayKey && d.hasSnapshot).length;
+  const averageDailyKm = activeDays > 0 ? Number((totalDistanceKm / activeDays).toFixed(1)) : 0;
+
+  // Build available months: last 6 months + any older months in DB
+  const monthSet = new Set();
+  for (let i = 0; i < 6; i += 1) {
+    const [y, m] = currentMonth.split('-').map(Number);
+    const d = new Date(Date.UTC(y, m - 1 - i, 1));
+    monthSet.add(d.toISOString().slice(0, 7));
+  }
+  for (const row of allVehicleMonths) {
+    if (row?.date && row.date.length >= 7) monthSet.add(row.date.slice(0, 7));
+  }
+  const availableMonths = Array.from(monthSet).sort((a, b) => b.localeCompare(a));
+
+  let comparison = null;
+  if (isCurrentMonth) {
+    const prevDates = [];
+    for (let day = 1; day <= prevBounds.daysInMonth; day += 1) {
+      prevDates.push(`${prevMonth}-${String(day).padStart(2, '0')}`);
+    }
+    const prevDays = buildDailySeries(prevDates, snapshotByDate, todayKey, liveOdometerKm);
+    const previousMonthTotalKm = Number(prevDays.reduce((sum, d) => sum + d.distanceKm, 0).toFixed(1));
+    const currentDayOfMonth = Number(todayKey.slice(8, 10));
+    const previousPaceKm = Number(
+      prevDays
+        .filter((d) => d.dayOfMonth <= currentDayOfMonth)
+        .reduce((sum, d) => sum + d.distanceKm, 0)
+        .toFixed(1)
+    );
+    const baselineKm = previousPaceKm;
+    const deltaKm = Number((totalDistanceKm - baselineKm).toFixed(1));
+    const deltaPct = baselineKm > 0 ? Number(((deltaKm / baselineKm) * 100).toFixed(1)) : null;
+    const trend = deltaKm > 0 ? 'increase' : deltaKm < 0 ? 'decrease' : 'flat';
+    comparison = {
+      previousMonth: prevMonth,
+      previousMonthTotalKm,
+      previousPaceKm,
+      comparedUpToDay: currentDayOfMonth,
+      deltaKm,
+      deltaPct,
+      trend,
+    };
+  }
+
+  res.json({
+    success: true,
+    data: {
+      vehicleId: canonicalId,
+      period: isRolling30d ? '30d' : 'month',
+      month: isRolling30d ? null : monthParam,
+      isCurrentMonth,
+      availableMonths,
+      targetKm: 3000,
+      totalDistanceKm,
+      averageDailyKm,
+      currentOdometerKm: liveOdometerKm,
+      days,
+      comparison,
+    },
+  });
 };

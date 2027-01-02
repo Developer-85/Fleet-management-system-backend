@@ -41,6 +41,7 @@ router.get('/:vehicle/battery', requirePermission('telemetry:read'), asyncHandle
 router.get('/:vehicle/timeline', requirePermission('telemetry:read'), asyncHandler(telemetryController.getVehicleTimeline));
 router.get('/:vehicle/locations', requirePermission('telemetry:read'), asyncHandler(telemetryController.getVehicleLocations));
 router.get('/:vehicle/daily', requirePermission('telemetry:read'), asyncHandler(telemetryController.getVehicleDaily));
+router.get('/:vehicle/daily-distance', requirePermission('vehicles:read', 'telemetry:read'), asyncHandler(telemetryController.getVehicleDailyDistance));
 
 // Vehicle drawer tab data (each tab loads independently).
 router.get('/:vehicle/live-tab', requirePermission('vehicles:read', 'telemetry:read'), asyncHandler(drawerTabController.getVehicleLiveTab));
